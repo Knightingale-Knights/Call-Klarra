@@ -249,12 +249,12 @@ def carer_for(phone: str) -> dict | None:
 
 
 def _log(phone: str, direction: str, body: str, nurse_id=None, source=None,
-         question_id=None) -> None:
+         question_id=None, channel: str = "sms") -> None:
     try:
         db.get_client().table("helpdesk_messages").insert({
             "phone": db.normalise_phone(phone), "nurse_id": nurse_id,
             "direction": direction, "body": body, "source": source,
-            "question_id": question_id,
+            "question_id": question_id, "channel": channel,
         }).execute()
     except Exception:
         logger.exception("Failed to log help desk message")
@@ -298,14 +298,22 @@ def _text_paul(body: str) -> None:
 
 
 def _send_carer(q: dict, text: str, source: str) -> bool:
-    try:
-        db.send_sms(q["phone"], text)
-    except Exception:
-        logger.exception("Failed to text carer for Q%s", q.get("id"))
-        return False
+    """Reply to the carer where they asked: by SMS, or in their Klarra chat in the app
+    (an app reply is just the logged message, which the app shows)."""
+    channel = q.get("channel") or "sms"
+    if channel != "app":
+        try:
+            db.send_sms(q["phone"], text)
+        except Exception:
+            logger.exception("Failed to text carer for Q%s", q.get("id"))
+            return False
     _log(q["phone"], "out", text, nurse_id=q.get("nurse_id"), source=source,
-         question_id=q.get("id"))
+         question_id=q.get("id"), channel=channel)
     return True
+
+
+def _sent_word(q: dict) -> str:
+    return "sent in the app to" if q.get("channel") == "app" else "texted"
 
 
 # --- topic handover ----------------------------------------------------------
@@ -409,7 +417,7 @@ TRIAGE_SYSTEM = (
 
 
 def handle_carer_text(phone: str, body: str, carer: dict | None = None,
-                      test: bool = False) -> str | None:
+                      test: bool = False, channel: str = "sms") -> str | None:
     """Handle a carer's text. Returns the SMS reply for the carer ("" for no reply),
     or None if this isn't a known carer (caller carries on)."""
     body = (body or "").strip()
@@ -419,11 +427,13 @@ def handle_carer_text(phone: str, body: str, carer: dict | None = None,
     if not carer:
         return None
     name = carer.get("first_name") or "Carer"
-    who = f"{name} {carer.get('last_name') or ''}".strip() + (" (test)" if test else "")
+    who = (f"{name} {carer.get('last_name') or ''}".strip() + (" (test)" if test else "")
+           + (" in the app" if channel == "app" else ""))
 
     history = _history(phone)
     was_relay = _last_out_was_relay(phone)
-    _log(phone, "in", body, nurse_id=carer.get("id"), source="test" if test else None)
+    _log(phone, "in", body, nurse_id=carer.get("id"), source="test" if test else None,
+         channel=channel)
 
     candidates = _candidates(body)
     kb_text = "\n\n".join(
@@ -461,6 +471,7 @@ def handle_carer_text(phone: str, body: str, carer: dict | None = None,
         "question": body,
         "kind": "general",
         "topic": topic,
+        "channel": channel,
     }
 
     if kind == "ack":
@@ -479,7 +490,7 @@ def handle_carer_text(phone: str, body: str, carer: dict | None = None,
             "kb_id": used, "answered_at": _now(),
         }).execute().data[0]
         _log(phone, "out", HOLDING_REPLY, nurse_id=carer.get("id"), source="holding",
-             question_id=q["id"])
+             question_id=q["id"], channel=channel)
         if _send_carer(q, draft, "auto"):
             _text_paul(
                 f"Q{q['id']} FYI I answered {who} ({TOPIC_LABELS.get(topic, topic)}):\n"
@@ -508,7 +519,7 @@ def handle_carer_text(phone: str, body: str, carer: dict | None = None,
 
     if not can_auto:
         _log(phone, "out", HOLDING_REPLY, nurse_id=carer.get("id"), source="holding",
-             question_id=q["id"])
+             question_id=q["id"], channel=channel)
     return HOLDING_REPLY
 
 
@@ -622,7 +633,7 @@ def handle_paul_answer(body: str) -> str | None:
     if q["status"] == "draft" and w in YES_WORDS:
         draft = q.get("draft_reply") or ""
         if not _send_carer(q, draft, "approved"):
-            return f"Couldn't text {name} just now. Try Q{qid} yes again in a minute."
+            return f"Couldn't reach {name} just now. Try Q{qid} yes again in a minute."
         kb_id = q.get("kb_id")
         if kb_id:
             _bump_kb(kb_id, "approvals")
@@ -637,7 +648,7 @@ def handle_paul_answer(body: str) -> str | None:
             "status": "approved", "paul_answer": answer, "reply_sent": draft,
             "kb_id": kb_id, "answered_at": _now(),
         }).eq("id", qid).execute()
-        return f"Sent to {name}." + _maybe_hand_over(q.get("topic"))
+        return f"Sent to {name}{' in the app' if q.get('channel') == 'app' else ''}." + _maybe_hand_over(q.get("topic"))
 
     if w in NO_WORDS:
         return f"What should I tell {name}? Reply Q{qid} + the right answer."
@@ -663,7 +674,7 @@ def handle_paul_answer(body: str) -> str | None:
 
     if not _send_carer(q, reply, "paul"):
         client.table("helpdesk_questions").update({"kb_id": kb_id}).eq("id", qid).execute()
-        return f"Learnt it, but couldn't text {name} just now. Try Q{qid} again in a minute."
+        return f"Learnt it, but couldn't reach {name} just now. Try Q{qid} again in a minute."
 
     client.table("helpdesk_questions").update({
         "status": "corrected" if q["status"] == "draft" else "answered",
@@ -673,7 +684,7 @@ def handle_paul_answer(body: str) -> str | None:
     learnt = "Updated what I knew" if replace_id else "Learnt it"
     if not kb_id:
         learnt = "Couldn't save it"
-    return f"{learnt} and texted {name}:\n{reply}"
+    return f"{learnt} and {_sent_word(q)} {name}:\n{reply}"
 
 
 def _safe_compose(q: dict, answer: str, saved: dict | None) -> str:
@@ -852,6 +863,61 @@ def _timeout_loop() -> None:
         time.sleep(TIMEOUT_POLL_SECONDS)
 
 
+# --- questions asked in the Knightingale app -----------------------------------
+#
+# The app writes each question to helpdesk_app_inbox. This worker picks them up and runs
+# the same help desk as a text, with channel "app": replies (straight away, or once Paul
+# answers) are logged to helpdesk_messages, which the app shows as the Klarra chat.
+
+APP_POLL_SECONDS = 3
+
+
+def process_app_inbox() -> int:
+    client = db.get_client()
+    rows = (client.table("helpdesk_app_inbox").select("*").is_("claimed_at", "null")
+            .order("created_at").limit(10).execute().data or [])
+    done = 0
+    for r in rows:
+        claimed = (client.table("helpdesk_app_inbox").update({"claimed_at": _now()})
+                   .eq("id", r["id"]).is_("claimed_at", "null").execute().data or [])
+        if not claimed:
+            continue
+        phone, body = r["phone"], (r.get("body") or "").strip()
+        carer = carer_for(phone)
+        try:
+            if not carer:
+                raise ValueError("not a known carer")
+            if ACK_RE.match(body):
+                name = carer.get("first_name") or "Carer"
+                who = f"{name} {carer.get('last_name') or ''}".strip()
+                _log(phone, "in", body, nurse_id=carer.get("id"), channel="app")
+                _record_ack({"phone": db.normalise_phone(phone), "nurse_id": carer.get("id"),
+                             "carer_name": name, "question": body, "channel": "app"},
+                            who, _last_out_was_relay(phone))
+            else:
+                handle_carer_text(phone, body, carer=carer, channel="app")
+            done += 1
+        except Exception as e:
+            logger.exception("App question %s failed", r["id"])
+            client.table("helpdesk_app_inbox").update({"error": str(e)[:300]}).eq("id", r["id"]).execute()
+            if carer:
+                _log(phone, "out", "Sorry, I couldn't get to that just now. Please try again, "
+                     "or text me on 0483 931 556.", nurse_id=carer.get("id"), source="error",
+                     channel="app")
+    return done
+
+
+def _app_loop() -> None:
+    import time
+    while True:
+        try:
+            process_app_inbox()
+        except Exception:
+            logger.exception("Help desk app inbox check failed")
+        time.sleep(APP_POLL_SECONDS)
+
+
 def start_worker() -> None:
-    """Run the timeout checker on its own thread (started by sms_orchestrator.py)."""
+    """Run the timeout checker and the app inbox on their own threads (started by sms_orchestrator.py)."""
     threading.Thread(target=_timeout_loop, name="helpdesk-timeouts", daemon=True).start()
+    threading.Thread(target=_app_loop, name="helpdesk-app-inbox", daemon=True).start()
