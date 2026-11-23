@@ -10,6 +10,9 @@ set of tools and decides what to call, so Paul never has to follow a script:
   check_replies        who has said yes / no / nothing yet
   create_shift         create a facility shift in Bubble (and Supabase) for a named carer
   create_ndis_shift    create an NDIS shift (participant + NDIS Pricing item)
+  find_shifts          look up shifts in the Knightingale app by carer/participant and date
+  edit_shift           move a shift to another day and/or change its times (Knightingale app)
+  create_event         add an event (appointment) for a participant (Knightingale app)
   set_reminder         schedule a reminder text to Paul (reminders.py)
   list_reminders       show upcoming reminders
   cancel_reminder      cancel one
@@ -161,6 +164,23 @@ def _system() -> str:
         "Use it when Paul says things like 'handle pay questions yourself' (auto), "
         "'check sick or late with me' (review), or 'never answer training on your own' "
         "(never_auto). Topics switch to auto by themselves after 20 approvals in a row.\n"
+        "12. Change a shift (find_shifts then edit_shift). When Paul says a shift moves "
+        "to another day or its times change, for example 'Johanna wants Nesisa Friday "
+        "27th instead of Thursday 26th, start at 9.30', call find_shifts with the carer "
+        "and/or participant and the CURRENT date to get the shift id. If exactly one "
+        "shift matches, call edit_shift once with every change together (new day, new "
+        "start, new end). If several match, ask Paul which one, one short question. If "
+        "Paul gives only a new start time, keep the shift the same length: move the end "
+        "by the same amount. Only change what Paul asked for. Never use query_database "
+        "to find shift ids for edit_shift.\n"
+        "13. Add an event (appointment) for a participant (create_event), for example "
+        "'she has an appointment at Westview Medical Centre at 10:10 on Friday'. Needs "
+        "participant, date, time (24 hour HH:MM) and details such as 'Appointment at "
+        "Westview Medical Centre'; put the place in where. A single text can need "
+        "several actions (move the shift AND add the event): do all of them in this "
+        "reply, then send one short SMS saying what changed, e.g. 'Done. Nesisa and "
+        "Johanna moved to Fri 27 Nov, 09:30 to 12:30. Event added: Westview Medical "
+        "Centre Fri 10:10.' Include any warnings the tools return.\n"
         "If the message is not addressed to you as an assistant, for example a "
         "facility style request to fill a shift through the normal system such as "
         "'EN morning shift tomorrow at Port Melbourne' stated as a need rather than a "
@@ -356,6 +376,60 @@ TOOLS = [
                 "message": {"type": "string", "description": "What Paul wants them told, in full"},
             },
             "required": ["nurse_names", "message"],
+        },
+    },
+    {
+        "name": "find_shifts",
+        "description": (
+            "Look up shifts in the Knightingale app for a carer and/or participant on a "
+            "date (or from..to). Returns each shift's id, day, start, end, carer, "
+            "participant, site and whether it is cancelled or checked in. Read only."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "carer": {"type": "string", "description": "Carer name as Paul said it"},
+                "participant": {"type": "string", "description": "Participant name as Paul said it"},
+                "from_date": {"type": "string", "description": "YYYY-MM-DD"},
+                "to_date": {"type": "string", "description": "YYYY-MM-DD, optional (defaults to from_date)"},
+            },
+            "required": ["from_date"],
+        },
+    },
+    {
+        "name": "edit_shift",
+        "description": (
+            "Change one shift in the Knightingale app: move it to another day and/or "
+            "change its start and end times. Anything left out stays the same. Pay and "
+            "price are recalculated. Writes real data. Get the id from find_shifts."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "shift_id": {"type": "string"},
+                "date": {"type": "string", "description": "New date YYYY-MM-DD, if it moves"},
+                "start_time": {"type": "string", "description": "New start, 24 hour HH:MM"},
+                "end_time": {"type": "string", "description": "New end, 24 hour HH:MM"},
+            },
+            "required": ["shift_id"],
+        },
+    },
+    {
+        "name": "create_event",
+        "description": (
+            "Add an event (appointment) for a participant in the Knightingale app. "
+            "Carers on that day see it on the shift. Writes real data."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "participant": {"type": "string", "description": "Participant name as Paul said it"},
+                "date": {"type": "string", "description": "YYYY-MM-DD"},
+                "time": {"type": "string", "description": "24 hour HH:MM"},
+                "details": {"type": "string", "description": "What it is, e.g. 'Appointment at Westview Medical Centre'"},
+                "where": {"type": "string", "description": "Place or address, if given"},
+            },
+            "required": ["participant", "date", "time", "details"],
         },
     },
     {
@@ -1256,7 +1330,45 @@ def tool_set_topic_mode(topic, mode, **_):
     return helpdesk.set_topic_mode(topic, mode, by="paul")
 
 
+# --- Knightingale app roster (shifts and events live there since the 22 Nov switch-over) ---
+
+APP_URL = (os.environ.get("CARERTEXTS_URL") or "https://knightingale.com.au").rstrip("/")
+APP_SECRET = (os.environ.get("CARERTEXTS_SECRET") or "").strip()
+
+
+def _app_roster(action: str, **fields) -> dict:
+    """POST to the app's /api/klarra/roster. Returns its JSON, or {"error": ...}."""
+    if not APP_SECRET:
+        return {"error": "CARERTEXTS_SECRET is not set on this service"}
+    body = {"action": action, **{k: v for k, v in fields.items() if v not in (None, "")}}
+    r = requests.post(f"{APP_URL}/api/klarra/roster", json=body,
+                      headers={"Authorization": f"Bearer {APP_SECRET}"}, timeout=30)
+    try:
+        data = r.json()
+    except ValueError:
+        return {"error": f"app returned HTTP {r.status_code}"}
+    if not data.get("ok"):
+        return {"error": data.get("error") or f"app returned HTTP {r.status_code}"}
+    data.pop("ok", None)
+    return data
+
+
+def tool_find_shifts(from_date, carer=None, participant=None, to_date=None, **_):
+    return _app_roster("find_shifts", carer=carer, participant=participant, **{"from": from_date, "to": to_date})
+
+
+def tool_edit_shift(shift_id, date=None, start_time=None, end_time=None, **_):
+    return _app_roster("edit_shift", id=shift_id, day=date, start=start_time, end=end_time)
+
+
+def tool_create_event(participant, date, time, details, where=None, **_):
+    return _app_roster("create_event", participant=participant, day=date, time=time, details=details, where=where)
+
+
 TOOL_FUNCS = {
+    "find_shifts": tool_find_shifts,
+    "edit_shift": tool_edit_shift,
+    "create_event": tool_create_event,
     "set_topic_mode": tool_set_topic_mode,
     "query_database": tool_query_database,
     "message_carer": tool_message_carer,
