@@ -63,6 +63,7 @@ import db
 import admin_agent
 import questionnaire_sms
 import helpdesk
+import carer_shift_change
 import carer_checkin
 import reminders
 
@@ -976,6 +977,16 @@ def sms():
     if active_adhoc:
         return handle_adhoc_offer_reply(active_adhoc, body)
 
+    # A carer answering a cover offer (another carer couldn't do the shift).
+    try:
+        cover = carer_shift_change.active_offer(from_number)
+        if cover:
+            cover_reply = carer_shift_change.handle_offer_reply(cover, body)
+            if cover_reply:
+                return twiml_reply(cover_reply)
+    except Exception:
+        logger.exception("Cover offer reply failed, continuing normal routing")
+
     # A carer answering "would you still like to work?" (carer_checkin.py). Checked before
     # late-offer replies, so their YES isn't mistaken for an old shift offer.
     if not _is_admin_number(from_number):
@@ -1000,6 +1011,20 @@ def sms():
         facility = db.first_facility()
         logger.info("[DEV] unknown SMS sender -> stand-in facility %s",
                     facility["slug"] if facility else None)
+
+    if not facility and not _is_admin_number(from_number):
+        # A carer moving one of their shifts, or asking for cover.
+        try:
+            shift_carer = helpdesk.carer_for(from_number)
+            if shift_carer and carer_shift_change.wants(from_number, body):
+                shift_reply = carer_shift_change.start(from_number, body, shift_carer)
+                if shift_reply == "":
+                    return Response('<?xml version="1.0" encoding="UTF-8"?><Response></Response>',
+                                    mimetype="text/xml")
+                if shift_reply:
+                    return twiml_reply(shift_reply)
+        except Exception:
+            logger.exception("Carer shift change failed, continuing normal routing")
 
     if not facility:
         # A carer texting anything vague (e.g. "hi") gets whichever link fits their shift.

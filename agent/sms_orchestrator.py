@@ -57,6 +57,7 @@ import db
 import reminders
 import helpdesk
 import carer_checkin
+import carer_shift_change
 from orchestrator import rank_pool, rotate_top10
 
 load_dotenv()
@@ -477,6 +478,7 @@ def main():
     reminders.start_worker()
     helpdesk.start_worker()
     carer_checkin.start_worker()
+    carer_shift_change.start_worker()
     while True:
         try:
             check_adhoc_timeouts()
