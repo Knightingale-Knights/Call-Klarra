@@ -287,8 +287,8 @@ def _cant_do(phone: str, shift_id: str, carer_name: str) -> dict:
         return info
     s = info["shift"]
     desc = describe(s)
-    if not db.OFFERS_ENABLED:
-        _text_paul(f"{carer_name} can't do {desc}. Shift offers are off, please find cover.")
+    if not db.COVER_OFFERS_ENABLED:
+        _text_paul(f"{carer_name} can't do {desc}. Cover offers are off, please find cover.")
         return {"result": "The office has been told and will sort cover. The carer stays rostered until then.", "shift": desc}
     if info["minutes_until"] < SOON_HOURS * 60:
         _text_paul(f"{carer_name} can't do {desc}. It's within 48 hrs, please find cover.")
@@ -371,12 +371,12 @@ def _tick_one(rep_id: str) -> None:
     if not rows or rows[0]["status"] != "searching":
         return
     rep = rows[0]
-    if not db.OFFERS_ENABLED:
+    if not db.COVER_OFFERS_ENABLED:
         c.table("carer_replacement_offers").update({"status": "no_reply"}).eq(
             "replacement_id", rep_id).in_("status", ["pending", "offered"]).execute()
         c.table("carer_replacements").update(
             {"status": "exhausted", "finished_at": _now_utc().isoformat()}).eq("id", rep_id).execute()
-        _text_paul(f"Shift offers are off, so I stopped finding cover for {rep['original_name']}'s {rep['shift_desc']}. They're still rostered, please find cover.")
+        _text_paul(f"Cover offers are off, so I stopped finding cover for {rep['original_name']}'s {rep['shift_desc']}. They're still rostered, please find cover.")
         return
     offers = (c.table("carer_replacement_offers").select("*").eq("replacement_id", rep_id)
               .order("rank").execute().data or [])

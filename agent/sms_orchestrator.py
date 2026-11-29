@@ -350,33 +350,9 @@ def handle_request_mid(req: dict):
 
 # --- LIVE / DEV MODE ------------------------------------------------------
 
-def handle_request_manual(req: dict):
-    """Shift offers are off: no carer is texted. Paul gets the request to fill by hand,
-    the facility gets a holding reply, and the row is parked so it isn't re-claimed."""
-    fac = req["facilities"]
-    text_admins(
-        f"Shift request in, offers are off so fill it manually.\n"
-        f"Facility: {fac['name']}\n"
-        f"Date: {db.pretty_date(req['date'])}\n"
-        f"Shift: {_shift_time_desc(req)}\n"
-        f"Role: {req['role']}\n"
-        f"From: {req['facility_callback_number']}"
-    )
-    callback = req.get("facility_callback_number")
-    if callback:
-        db.send_sms(
-            callback,
-            f"Thanks, we're confirming someone for the {req['shift_type'].lower()} "
-            f"shift on {db.pretty_date(req['date'])} and will come back to you shortly."
-        )
-    db.mark_request_status(req["id"], "manual")
-
-
 def handle_request(req: dict):
     if db.MID:
         return handle_request_mid(req)
-    if not db.OFFERS_ENABLED:
-        return handle_request_manual(req)
 
     fac = req["facilities"]
     logger.info("SMS-filling request %s: %s %s %s at %s",
