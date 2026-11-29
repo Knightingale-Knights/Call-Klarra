@@ -6,11 +6,13 @@ Carers texting Klarra about their own shifts (Paul, Nov 2026):
     moves it straight away in the Knightingale app, confirms with the carer and texts
     Paul an FYI.
   * Can't do a shift ("I can't do my Friday shift, can you find a replacement"):
-      - starts within 48 hours: Klarra texts Paul to sort cover.
-      - more than 48 hours away: Klarra texts Paul that she's finding cover, then offers
-        it to one available carer at a time, 30 minutes each. The first YES gets the
-        shift (the original carer comes off it); if no one takes it, Paul is told and
-        the original carer stays rostered.
+    Klarra texts Paul the shift and the first names of the carers she would ask, with
+    a short code (e.g. C3F9A). Nobody is contacted until he replies:
+      - "C3F9A Amy, Ben": offers it to those carers, one at a time in that order,
+        30 minutes each. The first YES gets the shift (the original carer comes off
+        it); if no one takes it, Paul is told and the original carer stays rostered.
+      - "C3F9A me": he sorts it himself, nobody is contacted.
+    With only one request waiting, the code can be left off.
 
 Shifts live in the Knightingale app; everything goes through its /api/klarra/roster
 endpoint, which only lets a carer see and change their own shifts (matched by phone).
@@ -282,33 +284,143 @@ def _call(tool: str, args: dict, phone: str, carer_name: str) -> dict:
 
 
 def _cant_do(phone: str, shift_id: str, carer_name: str) -> dict:
+    """Never offers cover on its own: texts Paul the shift and who Klarra would ask,
+    then waits for his reply (names in order, or 'me' to sort it himself)."""
     info = _app("replacement_info", phone=phone, id=shift_id)
     if info.get("error"):
         return info
     s = info["shift"]
     desc = describe(s)
-    if not db.COVER_OFFERS_ENABLED:
-        _text_paul(f"{carer_name} can't do {desc}. Cover offers are off, please find cover.")
-        return {"result": "The office has been told and will sort cover. The carer stays rostered until then.", "shift": desc}
-    if info["minutes_until"] < SOON_HOURS * 60:
-        _text_paul(f"{carer_name} can't do {desc}. It's within 48 hrs, please find cover.")
-        return {"result": "The office has been told and will sort cover. The carer stays rostered until then.", "shift": desc}
+    done = {"result": "The office has been told and will sort cover. The carer stays rostered until then.", "shift": desc}
     candidates = info.get("candidates") or []
     if not candidates:
         _text_paul(f"{carer_name} can't do {desc}. No available carers to offer it to, please find cover.")
-        return {"result": "The office has been told and will sort cover. The carer stays rostered until then.", "shift": desc}
+        return done
     c = db.get_client()
     rep = c.table("carer_replacements").insert({
         "shift_id": s["id"], "original_carer": info.get("carer_id") or "", "original_phone": phone,
-        "original_name": carer_name, "shift_desc": desc,
+        "original_name": carer_name, "shift_desc": desc, "status": "awaiting_paul",
     }).execute().data[0]
     c.table("carer_replacement_offers").insert([
         {"replacement_id": rep["id"], "carer_id": x["id"], "phone": db.normalise_phone(x["phone"]) or x["phone"],
          "name": x["name"], "rank": i} for i, x in enumerate(candidates)
     ]).execute()
-    _text_paul(f"{carer_name} can't do {desc}. Finding cover: offering it to {len(candidates)} carers, one at a time, 30 mins each.")
+    code = _code(rep)
+    names = ", ".join(_first(x["name"]) for x in candidates)
+    _text_paul(f"{code}: {carer_name} can't do {desc}. I plan to contact: {names}. "
+               f"Reply {code} + names in the order to ask, or {code} me to do it yourself.")
+    return done
+
+
+# --- Paul's reply to a cover request -------------------------------------------
+
+CODE_RE = re.compile(r"^\s*C([0-9a-f]{4})\b[\s:,.-]*(.*)$", re.I | re.S)
+MYSELF_RE = re.compile(
+    r"^(me|myself|i'?ll do it|i will do it|i'?ll do it myself|i will do it myself|"
+    r"i'?ll sort it|i will sort it|leave it( with me)?|i'?ve got it|i got it)[.! ]*$", re.I)
+
+
+def _code(rep: dict) -> str:
+    return "C" + str(rep["id"])[:4].upper()
+
+
+def _awaiting() -> list:
+    try:
+        return (db.get_client().table("carer_replacements").select("*")
+                .eq("status", "awaiting_paul").order("created_at").execute().data or [])
+    except Exception:
+        logger.exception("Could not load cover requests awaiting Paul")
+        return []
+
+
+def _split_names(text: str) -> list:
+    chunks = [x.strip(" .!") for x in re.split(r",|\n|;|\bthen\b|\band\b|&|\d+[.)]", text, flags=re.I)]
+    return [x for x in chunks if x]
+
+
+def _match(chunk: str, offers: list) -> list:
+    """Offers whose carer matches a typed name: full name first, then first name."""
+    t = chunk.lower()
+    full = [o for o in offers if (o["name"] or "").lower().strip() == t]
+    if full:
+        return full
+    return [o for o in offers if _first(o["name"]).lower() == t
+            or (o["name"] or "").lower().startswith(t + " ")]
+
+
+def _resolve(text: str, offers: list):
+    """Returns (ordered offers, problems)."""
+    picked, problems = [], []
+    for chunk in _split_names(text):
+        hits = _match(chunk, offers)
+        if not hits and " " in chunk:
+            for word in chunk.split():  # "Amy Ben Cara" typed without commas
+                w = _match(word, offers)
+                if len(w) == 1:
+                    hits_word = w[0]
+                    if hits_word not in picked:
+                        picked.append(hits_word)
+                else:
+                    problems.append(word)
+            continue
+        if len(hits) == 1:
+            if hits[0] not in picked:
+                picked.append(hits[0])
+        elif len(hits) > 1:
+            problems.append(f"{chunk} (more than one, use full name)")
+        else:
+            problems.append(chunk)
+    return picked, problems
+
+
+def handle_paul_cover_reply(body: str) -> str | None:
+    """Paul replying to a cover request. None if the text isn't one (caller carries on)."""
+    pending = _awaiting()
+    if not pending:
+        return None
+    m = CODE_RE.match(body or "")
+    strict = False
+    if m:
+        rep = next((r for r in pending if str(r["id"]).lower().startswith(m.group(1).lower())), None)
+        if not rep:
+            return None
+        rest = m.group(2).strip()
+    elif len(pending) == 1:
+        rep, rest, strict = pending[0], (body or "").strip(), True
+    else:
+        return None
+    code = _code(rep)
+    c = db.get_client()
+    now = _now_utc().isoformat()
+
+    if MYSELF_RE.match(rest):
+        c.table("carer_replacement_offers").update({"status": "skipped"}).eq(
+            "replacement_id", rep["id"]).eq("status", "pending").execute()
+        c.table("carer_replacements").update({"status": "manual", "finished_at": now}).eq("id", rep["id"]).execute()
+        return f"OK, {code} is yours. I won't contact anyone about {rep['original_name']}'s {rep['shift_desc']}."
+
+    offers = (c.table("carer_replacement_offers").select("*").eq("replacement_id", rep["id"])
+              .order("rank").execute().data or [])
+    if not rest:
+        return f"Reply {code} + names in order, or {code} me."
+    picked, problems = _resolve(rest, offers)
+    if strict and (problems or not picked):
+        return None  # no code and not clearly names: let normal routing have it
+    if problems or not picked:
+        listed = ", ".join(_first(o["name"]) for o in offers)
+        return (f"{code}: couldn't match {', '.join(problems) or rest}. Nothing sent. "
+                f"I can contact: {listed}.")
+
+    for i, o in enumerate(picked):
+        c.table("carer_replacement_offers").update({"rank": i, "status": "pending"}).eq("id", o["id"]).execute()
+    chosen = {o["id"] for o in picked}
+    for o in offers:
+        if o["id"] not in chosen:
+            c.table("carer_replacement_offers").update({"status": "skipped"}).eq("id", o["id"]).execute()
+    c.table("carer_replacements").update({"status": "searching"}).eq("id", rep["id"]).execute()
     threading.Thread(target=_tick_one, args=(rep["id"],), daemon=True).start()
-    return {"result": "Looking for a replacement now. The carer stays rostered until someone accepts, and will be texted when it's covered.", "shift": desc}
+    order = ", ".join(_first(o["name"]) for o in picked)
+    return f"On it. {code}: asking {order}, in that order, 30 mins each."
 
 
 def start(phone: str, body: str, carer: dict) -> str | None:
@@ -371,13 +483,6 @@ def _tick_one(rep_id: str) -> None:
     if not rows or rows[0]["status"] != "searching":
         return
     rep = rows[0]
-    if not db.COVER_OFFERS_ENABLED:
-        c.table("carer_replacement_offers").update({"status": "no_reply"}).eq(
-            "replacement_id", rep_id).in_("status", ["pending", "offered"]).execute()
-        c.table("carer_replacements").update(
-            {"status": "exhausted", "finished_at": _now_utc().isoformat()}).eq("id", rep_id).execute()
-        _text_paul(f"Cover offers are off, so I stopped finding cover for {rep['original_name']}'s {rep['shift_desc']}. They're still rostered, please find cover.")
-        return
     offers = (c.table("carer_replacement_offers").select("*").eq("replacement_id", rep_id)
               .order("rank").execute().data or [])
     live = [o for o in offers if o["status"] == "offered"]

@@ -907,6 +907,14 @@ def sms():
         except Exception:
             logger.exception("Reminder done handling failed")
 
+        # A cover request waiting on him: "C3F9A Amy, Ben" or "C3F9A me".
+        try:
+            cover_reply = carer_shift_change.handle_paul_cover_reply(body)
+            if cover_reply:
+                return twiml_reply(cover_reply)
+        except Exception:
+            logger.exception("Cover reply handling failed, continuing normal routing")
+
         # Help desk: Paul answering a carer's question ("Q12 <answer>"), or testing
         # the help desk himself ("? what's the uniform").
         try:
