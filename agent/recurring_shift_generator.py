@@ -212,6 +212,14 @@ def generate_for_template(template: dict) -> tuple | None:
     failed). main() uses this to know which nurses to text and which shifts to list."""
     target_date = next_target_date(template)
 
+    # Only ever one week ahead (through the Saturday after next when run on a Friday), so an extra
+    # run, such as the one Railway starts on every deploy, never adds a second week of shifts.
+    today = datetime.now(ZoneInfo("Australia/Melbourne")).date()
+    if target_date > (today + timedelta(days=8)).isoformat():
+        logger.info("Template %s: next shift %s is already more than a week out, skipping",
+                    template["id"], target_date)
+        return None
+
     if db.shift_exists_for_template(template["id"], target_date):
         logger.info("Template %s: shift for %s already exists, skipping",
                     template["id"], target_date)
@@ -251,37 +259,18 @@ def generate_for_template(template: dict) -> tuple | None:
             roster_line(template, target_date))
 
 
-def send_roster_reminder(nurse_id: int) -> None:
-    """One short text per nurse, regardless of how many recurring shifts they got this run."""
-    nurse = db.get_nurse(nurse_id)
-    if not nurse or not nurse.get("phone"):
-        logger.warning("Skipping roster reminder for nurse %s: no phone on file", nurse_id)
-        return
-    name = nurse.get("first_name") or "there"
-    # Plain ASCII on purpose (straight apostrophes) so it stays a single 160 character segment.
-    body = (f"Hi {name}, it's Klarra. Next week's roster is up. Please check your shifts "
-            f"and let Paul know if anything looks off. Have a fun day =)")
-    try:
-        db.send_sms(nurse["phone"], body)
-        logger.info("Sent roster reminder to nurse %s", nurse_id)
-    except Exception:
-        logger.exception("Failed to send roster reminder to nurse %s", nurse_id)
-
-
 def main():
     templates = db.get_active_recurring_templates()
     logger.info("Found %d active recurring templates", len(templates))
-    nurse_ids: set = set()
+    made = 0
     for t in templates:
         try:
             if generate_for_template(t):
-                nurse_ids.add(t["nurse_id"])
+                made += 1
         except Exception:
             logger.exception("Failed generating shift for template %s", t.get("id"))
-
-    logger.info("Sending roster reminders to %d nurse(s)", len(nurse_ids))
-    for nurse_id in sorted(nurse_ids):
-        send_roster_reminder(nurse_id)
+    # The "next week's roster is up" text now goes from the Knightingale app on Sunday at 6pm.
+    logger.info("Generated %d shift(s)", made)
 
 
 if __name__ == "__main__":
