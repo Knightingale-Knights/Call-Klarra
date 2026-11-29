@@ -27,6 +27,8 @@ logger = logging.getLogger("knightingale-agent.db")
 KLARRA_MODE = os.environ.get("KLARRA_MODE", "live").strip().strip('"').strip("'").lower()
 DEV = KLARRA_MODE == "dev"
 MID = KLARRA_MODE == "mid"
+# Klarra texting carers shift offers. Off unless SHIFT_OFFERS_ENABLED=1.
+OFFERS_ENABLED = os.environ.get("SHIFT_OFFERS_ENABLED") == "1"
 
 
 def _blocked(action: str) -> bool:

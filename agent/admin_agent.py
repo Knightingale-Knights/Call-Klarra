@@ -564,6 +564,8 @@ def tool_check_nurse(nurse_name, date, **_):
 
 
 def tool_offer_shift(nurse_names, facility, date, shift_type, shift_code=None, **_):
+    if not db.OFFERS_ENABLED:
+        return {"error": "Shift offers are turned off, so no carers were texted. Nothing sent."}
     if db.MID:
         return {"error": "KLARRA_MODE is mid, so carers cannot be contacted. Nothing sent."}
     if not _valid_date(date) or shift_type not in BLOCKS:
@@ -643,6 +645,8 @@ def _send_offers(nurses: list, fac: dict, date: str, shift_type: str, shift_code
 def tool_fill_shift(role, facility, date, shift_type, shift_code=None, **_):
     """Paul asked Klarra to find a carer: text every available, approved carer of that
     role at once. The first YES gets the shift (create_shift_for_offer)."""
+    if not db.OFFERS_ENABLED:
+        return {"error": "Shift offers are turned off, so no carers were texted. Nothing sent."}
     if db.MID:
         return {"error": "KLARRA_MODE is mid, so carers cannot be contacted. Nothing sent."}
     role = str(role or "").upper()
