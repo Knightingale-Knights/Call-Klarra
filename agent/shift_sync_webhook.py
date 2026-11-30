@@ -25,6 +25,7 @@ Bubble workflow contract (on shift created/edited), POST form fields:
   end_time              - same numeric format
   status                - confirmed|completed|cancelled (Bubble's shift status)
   recurring             - "yes"/"no" (Bubble's own dropdown value) or "true"/"false"
+  frequency             - optional: weekly, fortnightly or monthly (omit to leave a series as it is; new = weekly)
   facility_slug         - one of the known facility slugs, OR
   participant_bubble_id - the Participant thing's _id (send exactly one of these two)
 
@@ -185,6 +186,10 @@ def shift_sync():
     end_time_num = f.get("end_time")
     status = f.get("status", "confirmed")
     recurring = f.get("recurring", "").strip().lower() in ("true", "yes")
+    # Only sent when staff chose it; otherwise an existing series keeps its own frequency (new ones are weekly).
+    frequency = (f.get("frequency") or "").strip().lower()
+    if frequency not in ("weekly", "fortnightly", "monthly"):
+        frequency = None
     facility_slug = f.get("facility_slug") or None
     participant_bubble_id = f.get("participant_bubble_id") or None
 
@@ -232,6 +237,7 @@ def shift_sync():
             "rate": _num(f.get("rate")),
             "wage": _num(f.get("wage")),
             "revenue_rate": _num(f.get("revenue")),
+            "frequency": frequency,
         }
         if existing_tid:
             # Edit of a shift already in a series: update THAT series in place

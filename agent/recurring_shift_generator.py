@@ -119,20 +119,33 @@ def push_availability_to_bubble(availability_bubble_id: str, available: bool) ->
                          availability_bubble_id)
 
 
+def _add_month(d: _date, anchor_day: int) -> _date:
+    """Same day of the month, one month on (the 31st becomes the month's last day)."""
+    y, m = (d.year + 1, 1) if d.month == 12 else (d.year, d.month + 1)
+    nxt = _date(y + (m == 12), 1 if m == 12 else m + 1, 1) - timedelta(days=1)
+    return _date(y, m, min(anchor_day, nxt.day))
+
+
+def _step(d: _date, frequency: str, anchor_day: int) -> _date:
+    if frequency == "monthly":
+        return _add_month(d, anchor_day)
+    return d + timedelta(days=14 if frequency == "fortnightly" else 7)
+
+
 def next_target_date(template: dict) -> str:
-    """This template's next shift date: the series' last shift plus 7 days, moved
-    forward in whole weeks if that is not after today, so a shift is never created
-    in the past. Missed or late runs don't create a backlog either: you only ever get
-    the next future occurrence of that weekday. If the template somehow has no shifts
-    yet, it is the next occurrence of its weekday after today."""
+    """This template's next shift date: the series' last shift plus one step (a week, a
+    fortnight, or the same date next month), moved forward a step at a time if that is
+    not after today, so a shift is never created in the past. Missed or late runs don't
+    create a backlog either: you only ever get the next future occurrence. If the
+    template somehow has no shifts yet, it is the next occurrence of its weekday."""
     today = datetime.now(ZoneInfo("Australia/Melbourne")).date()
+    frequency = template.get("frequency") or "weekly"
     last = db.latest_shift_date_for_template(template["id"])
     if last:
         y, m, d = map(int, str(last)[:10].split("-"))
-        target = _date(y, m, d) + timedelta(days=7)
-        if target <= today:
-            weeks_behind = (today - target).days // 7 + 1
-            target += timedelta(days=7 * weeks_behind)
+        target = _step(_date(y, m, d), frequency, d)
+        while target <= today:
+            target = _step(target, frequency, d)
         return target.isoformat()
     days_ahead = (template["day_of_week"] - today.weekday()) % 7 or 7
     return (today + timedelta(days=days_ahead)).isoformat()

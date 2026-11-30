@@ -1325,6 +1325,7 @@ def find_or_create_recurring_template(participant_id: int, nurse_id: int, role: 
                                       ndis_code_text: str | None = None,
                                       hours: float | None = None,
                                       rate: float | None = None,
+                                      frequency: str | None = None,
                                       wage: float | None = None,
                                       revenue_rate: float | None = None,
                                       end_crosses_midnight: bool = False,
@@ -1349,7 +1350,10 @@ def find_or_create_recurring_template(participant_id: int, nurse_id: int, role: 
                 .eq("day_of_week", day_of_week).eq("start_time", start_time)
                 .eq("active", True).limit(1).execute())
     if existing.data:
-        return existing.data[0]["id"]
+        tid = existing.data[0]["id"]
+        if frequency:
+            client.table("recurring_shift_templates").update({"frequency": frequency}).eq("id", tid).execute()
+        return tid
     resp = client.table("recurring_shift_templates").insert({
         "participant_id": participant_id,
         "nurse_id": nurse_id,
@@ -1368,6 +1372,7 @@ def find_or_create_recurring_template(participant_id: int, nurse_id: int, role: 
         "revenue_rate": revenue_rate,
         "end_crosses_midnight": end_crosses_midnight,
         "start_crosses_midnight": start_crosses_midnight,
+        "frequency": frequency or "weekly",
     }).execute()
     new_id = resp.data[0]["id"]
     logger.info("Created recurring_shift_template %s (participant=%s nurse=%s day=%s)",
