@@ -618,8 +618,9 @@ def handle_paul_answer(body: str) -> str | None:
         if db.MID:
             return "KLARRA_MODE is mid, so carers can't be texted. Nothing sent."
         return _correct_auto_answer(q, answer)
+    # Questions never expire: one marked unanswerable under the old 20 minute rule can still be answered.
     if q["status"] == "unanswerable":
-        return f"Q{qid} was marked unanswerable. Nothing sent."
+        q["status"] = "draft" if q.get("draft_reply") else "pending"
     if q["status"] not in ("pending", "draft"):
         return f"Q{qid} is already sorted."
     if not answer:
@@ -832,7 +833,8 @@ TIMEOUT_POLL_SECONDS = 60
 
 
 def check_timeouts() -> int:
-    """Any carer text Paul hasn't answered after TIMEOUT_MINUTES is marked unanswerable.
+    """No longer run (Paul answers whenever he can). Kept for reference: any carer text Paul
+    hasn't answered after TIMEOUT_MINUTES used to be marked unanswerable.
     The carer is never texted; Paul gets one text saying which one was marked. Returns how many."""
     if db.MID:
         return 0
@@ -919,5 +921,5 @@ def _app_loop() -> None:
 
 def start_worker() -> None:
     """Run the timeout checker and the app inbox on their own threads (started by sms_orchestrator.py)."""
-    threading.Thread(target=_timeout_loop, name="helpdesk-timeouts", daemon=True).start()
+    # No timeout: a carer's question stays open until Paul answers it, however long that takes.
     threading.Thread(target=_app_loop, name="helpdesk-app-inbox", daemon=True).start()
