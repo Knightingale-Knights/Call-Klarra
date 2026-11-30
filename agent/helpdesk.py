@@ -497,6 +497,10 @@ def handle_carer_text(phone: str, body: str, carer: dict | None = None,
         _log(phone, "out", HOLDING_REPLY, nurse_id=carer.get("id"), source="holding",
              question_id=q["id"], channel=channel)
         if _send_carer(q, draft, "auto"):
+            if overnight:
+                # No text at night: it goes in Paul's 5am summary instead.
+                client.table("helpdesk_questions").update({"fyi_pending": True}).eq("id", q["id"]).execute()
+                return HOLDING_REPLY
             _text_paul(
                 f"Q{q['id']} FYI I answered {who} ({TOPIC_LABELS.get(topic, topic)}):\n"
                 f"They said: {body}\nI replied: {draft}\n\n"
@@ -914,13 +918,39 @@ def process_app_inbox() -> int:
     return done
 
 
+def send_overnight_summary() -> int:
+    """From 5am Melbourne: one text to Paul listing what the help desk answered overnight (9pm to 5am).
+    Each answer is claimed before the text goes, so two workers never send it twice. Returns how many."""
+    hour = datetime.now(timezone.utc).astimezone(MELB).hour
+    if db.MID or not (5 <= hour < 21):
+        return 0
+    client = db.get_client()
+    rows = (client.table("helpdesk_questions").update({"fyi_pending": False})
+            .eq("fyi_pending", True).execute().data or [])
+    if not rows:
+        return 0
+    rows.sort(key=lambda q: q["id"])
+    lines = [f"Q{q['id']} {q.get('carer_name') or 'carer'}: {q['question'][:80]}\n> {(q.get('reply_sent') or '')[:120]}"
+             for q in rows]
+    _text_paul(f"Overnight I answered {len(rows)}:\n\n" + "\n\n".join(lines)
+               + "\n\nReply Q# + the right answer if any were wrong.")
+    return len(rows)
+
+
 def _app_loop() -> None:
     import time
+    last_summary = 0.0
     while True:
         try:
             process_app_inbox()
         except Exception:
             logger.exception("Help desk app inbox check failed")
+        if time.time() - last_summary > 60:
+            last_summary = time.time()
+            try:
+                send_overnight_summary()
+            except Exception:
+                logger.exception("Help desk overnight summary failed")
         time.sleep(APP_POLL_SECONDS)
 
 
