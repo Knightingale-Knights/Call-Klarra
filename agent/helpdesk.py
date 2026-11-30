@@ -478,11 +478,16 @@ def handle_carer_text(phone: str, body: str, carer: dict | None = None,
         _record_ack(row, who, was_relay or test)
         return ""
 
+    # Overnight (9pm to 5am Melbourne) any reply the help desk has goes straight to the carer,
+    # without waiting for Paul. During the day only confident, non-sensitive answers on auto topics do.
+    hour = datetime.now(timezone.utc).astimezone(MELB).hour
+    overnight = hour >= 21 or hour < 5
     can_auto = (
-        kind == "draft" and draft
-        and decision.get("confident") is True and decision.get("sensitive") is False
-        and topic_mode(topic) == "auto"
-        and not db.MID
+        kind == "draft" and draft and not db.MID
+        and (overnight or (
+            decision.get("confident") is True and decision.get("sensitive") is False
+            and topic_mode(topic) == "auto"
+        ))
     )
     if can_auto:
         q = client.table("helpdesk_questions").insert({
