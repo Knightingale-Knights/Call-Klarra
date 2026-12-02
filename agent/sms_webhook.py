@@ -49,6 +49,7 @@ import os
 import re
 import json
 import random
+import threading
 import logging
 
 import certifi
@@ -869,6 +870,38 @@ def _run_with_deadline(fn, phone: str, body: str):
     if box.get("error"):
         raise box["error"]
     return True, box.get("result")
+
+
+@app.route("/helpdesk/email", methods=["POST"])
+def helpdesk_email():
+    """Postmark inbound webhook (Klarra server): Paul replying by email to a help desk
+    question. Handled like his 'Q12 <answer>' text; what she did is emailed back to him."""
+    secret = os.environ.get("HELPDESK_EMAIL_SECRET", "")
+    if not secret or request.args.get("token") != secret:
+        return Response("forbidden", status=403)
+    m = request.get_json(silent=True) or {}
+    from_email = (m.get("FromFull") or {}).get("Email") or m.get("From") or ""
+    subject = m.get("Subject") or ""
+    answer = helpdesk.reply_text(m.get("StrippedTextReply") or "", m.get("TextBody") or "")
+    mailbox_hash = m.get("MailboxHash") or ""
+    logger.info("Help desk email from %s: %s", from_email, subject)
+
+    def work():
+        try:
+            result = helpdesk.handle_email_reply(from_email, mailbox_hash, subject, answer)
+        except Exception:
+            logger.exception("Help desk email reply failed")
+            result = "Something went wrong handling that reply. Text me Q# + your answer instead."
+        if result:
+            try:
+                helpdesk.send_email(helpdesk.paul_email(),
+                                    subject if subject.lower().startswith("re:") else f"Re: {subject}",
+                                    result)
+            except Exception:
+                logger.exception("Help desk confirmation email failed")
+
+    threading.Thread(target=work, daemon=True).start()
+    return Response("ok", status=200)
 
 
 @app.route("/sms", methods=["POST"])

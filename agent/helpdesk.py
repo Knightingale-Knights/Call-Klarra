@@ -524,7 +524,13 @@ def handle_carer_text(phone: str, body: str, carer: dict | None = None,
         )
     else:
         q = client.table("helpdesk_questions").insert({**row, "status": "pending"}).execute().data[0]
-        _text_paul(f"Q{q['id']} from {who}:\n{body}\n\nReply Q{q['id']} + your answer.")
+        # She doesn't know: email Paul the whole day's thread with this carer (he replies by
+        # email). Falls back to the old text if email isn't set up or fails.
+        _log(phone, "out", HOLDING_REPLY, nurse_id=carer.get("id"), source="holding",
+             question_id=q["id"], channel=channel)
+        if not email_question(q, who):
+            _text_paul(f"Q{q['id']} from {who}:\n{body}\n\nReply Q{q['id']} + your answer.")
+        return HOLDING_REPLY
 
     if not can_auto:
         _log(phone, "out", HOLDING_REPLY, nurse_id=carer.get("id"), source="holding",
@@ -578,6 +584,177 @@ def start_carer_text(phone: str, body: str, carer: dict | None = None,
 
     threading.Thread(target=work, daemon=True).start()
     return HOLDING_REPLY
+
+
+# --- emailing Paul a question she can't answer ----------------------------------
+#
+# The email has the question plus every text she and that carer swapped today (Melbourne
+# time), oldest first, from Twilio's message log (so shift offers, check-ins etc. show too),
+# plus any app chat. Reply-To is the Klarra Postmark server's inbound address with
+# "+Q<id>", so Paul's reply comes back to /helpdesk/email (sms_webhook.py) and is handled
+# exactly like a "Q<id> <answer>" text.
+#
+# Env (Sms Inbound): KLARRA_POSTMARK_TOKEN (Postmark server whose inbound webhook points at
+# /helpdesk/email), KLARRA_EMAIL_FROM (verified sender), HELPDESK_EMAIL_TO (Paul),
+# optional KLARRA_INBOUND_EMAIL. Until all are set, Klarra texts Paul as before.
+
+POSTMARK_API = "https://api.postmarkapp.com"
+_inbound_cache: dict = {}
+
+
+def paul_email() -> str:
+    return os.environ.get("HELPDESK_EMAIL_TO", "").strip()
+
+
+def _postmark_token() -> str:
+    return os.environ.get("KLARRA_POSTMARK_TOKEN", "").strip()
+
+
+def _inbound_address() -> str:
+    """The Postmark server's inbound address (env override, else asked from Postmark once)."""
+    if os.environ.get("KLARRA_INBOUND_EMAIL"):
+        return os.environ["KLARRA_INBOUND_EMAIL"].strip()
+    if "addr" not in _inbound_cache:
+        import requests
+        r = requests.get(f"{POSTMARK_API}/server", timeout=15, headers={
+            "Accept": "application/json", "X-Postmark-Server-Token": _postmark_token()})
+        r.raise_for_status()
+        _inbound_cache["addr"] = (r.json().get("InboundAddress") or "").strip()
+    return _inbound_cache["addr"]
+
+
+def email_ready() -> bool:
+    return bool(_postmark_token() and paul_email() and os.environ.get("KLARRA_EMAIL_FROM"))
+
+
+def send_email(to: str, subject: str, text: str, html: str | None = None,
+               reply_to: str | None = None) -> None:
+    import requests
+    payload = {"From": os.environ["KLARRA_EMAIL_FROM"], "To": to, "Subject": subject,
+               "TextBody": text, "MessageStream": "outbound"}
+    if html:
+        payload["HtmlBody"] = html
+    if reply_to:
+        payload["ReplyTo"] = reply_to
+    r = requests.post(f"{POSTMARK_API}/email", json=payload, timeout=20, headers={
+        "Accept": "application/json", "Content-Type": "application/json",
+        "X-Postmark-Server-Token": _postmark_token()})
+    if r.status_code >= 300:
+        raise RuntimeError(f"Postmark {r.status_code}: {r.text[:200]}")
+
+
+def _day_start_utc() -> datetime:
+    now = datetime.now(timezone.utc).astimezone(MELB)
+    return now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+
+
+def _todays_thread(phone: str, name: str) -> list[tuple[datetime, str, str]]:
+    """(time, who, text) for every message with this carer today, oldest first."""
+    phone = db.normalise_phone(phone)
+    since = _day_start_utc()
+    items: list[tuple[datetime, str, str]] = []
+    try:
+        from twilio.rest import Client as TwilioClient
+        tw = TwilioClient(os.environ["TWILIO_ACCOUNT_SID"], os.environ["TWILIO_AUTH_TOKEN"])
+        ours = os.environ["TWILIO_PHONE_NUMBER"]
+        for m in tw.messages.list(from_=phone, to=ours, date_sent_after=since, limit=200):
+            items.append((m.date_sent or m.date_created, name, m.body or ""))
+        for m in tw.messages.list(from_=ours, to=phone, date_sent_after=since, limit=200):
+            items.append((m.date_sent or m.date_created, "Klarra", m.body or ""))
+    except Exception:
+        logger.exception("Twilio thread lookup failed, using help desk log")
+        items = []
+    channels = ["app"] if items else ["app", "sms"]
+    try:
+        rows = (db.get_client().table("helpdesk_messages")
+                .select("direction, body, created_at, channel")
+                .eq("phone", phone).gte("created_at", since.isoformat())
+                .in_("channel", channels).order("created_at").execute().data or [])
+        for r in rows:
+            t = datetime.fromisoformat(r["created_at"].replace("Z", "+00:00"))
+            who = name if r["direction"] == "in" else "Klarra"
+            items.append((t, who + (" (app)" if r.get("channel") == "app" else ""), r["body"] or ""))
+    except Exception:
+        logger.exception("Help desk log lookup failed")
+    items.sort(key=lambda x: x[0])
+    return items
+
+
+def _esc(s: str) -> str:
+    return (s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>")
+
+
+def email_question(q: dict, who: str) -> bool:
+    """Email Paul a question Klarra couldn't answer, with today's whole thread. True if sent."""
+    if not email_ready():
+        return False
+    try:
+        inbound = _inbound_address()
+        if "@" not in inbound:
+            return False
+        local, domain = inbound.split("@", 1)
+        reply_to = f"{local.split('+')[0]}+Q{q['id']}@{domain}"
+        name = q.get("carer_name") or "Carer"
+        thread = _todays_thread(q["phone"], name)
+
+        def t(x: datetime) -> str:
+            return x.astimezone(MELB).strftime("%-I:%M%p").lower()
+
+        lines = [f"{t(x)}  {w}: {b}" for x, w, b in thread] or [f"{name}: {q['question']}"]
+        subject = f"Q{q['id']} {who}: {q['question'][:60]}"
+        text = (f"{who} asked something I can't answer:\n\n{q['question']}\n\n"
+                f"Today's texts with {name}:\n\n" + "\n".join(lines) +
+                f"\n\nReply to this email with your answer and I'll text {name} and learn it."
+                f"\n(Or text me Q{q['id']} + your answer.)")
+        rows = "".join(
+            f"<tr><td style='color:#888;padding:4px 10px 4px 0;white-space:nowrap;vertical-align:top'>{t(x)}</td>"
+            f"<td style='padding:4px 0;vertical-align:top'><b>{_esc(w)}:</b> {_esc(b)}</td></tr>"
+            for x, w, b in thread)
+        html = (f"<div style='font-family:Arial,sans-serif;font-size:14px;color:#222'>"
+                f"<p>{_esc(who)} asked something I can't answer:</p>"
+                f"<p style='font-size:16px;padding:10px 14px;background:#f4f1ec;border-radius:6px'>"
+                f"{_esc(q['question'])}</p>"
+                f"<p><b>Today's texts with {_esc(name)}</b></p>"
+                f"<table style='border-collapse:collapse'>{rows}</table>"
+                f"<p style='margin-top:20px'>Reply to this email with your answer and I'll text "
+                f"{_esc(name)} and learn it.<br><span style='color:#888'>(Or text me "
+                f"Q{q['id']} + your answer.)</span></p></div>")
+        send_email(paul_email(), subject, text, html, reply_to=reply_to)
+        return True
+    except Exception:
+        logger.exception("Help desk email for Q%s failed, texting instead", q.get("id"))
+        return False
+
+
+QUOTE_START = re.compile(r"^(On .+wrote:|-{2,}\s*Original Message|From:\s|Sent from my )", re.IGNORECASE)
+
+
+def reply_text(stripped: str, full: str) -> str:
+    """Just Paul's new words from an email reply (Postmark's StrippedTextReply when it has it)."""
+    text = (stripped or "").strip()
+    if text:
+        return text
+    out = []
+    for line in (full or "").splitlines():
+        if line.startswith(">") or QUOTE_START.match(line.strip()):
+            break
+        out.append(line)
+    return "\n".join(out).strip()
+
+
+def handle_email_reply(from_email: str, mailbox_hash: str, subject: str, answer: str) -> str | None:
+    """Paul's emailed answer. Returns what Klarra did (emailed back to him), or None to ignore."""
+    if not paul_email() or (from_email or "").strip().lower() != paul_email().lower():
+        logger.warning("Help desk email from %s ignored (not Paul)", from_email)
+        return None
+    m = re.search(r"q\s*(\d+)", mailbox_hash or "", re.IGNORECASE) or \
+        re.search(r"\bq(\d+)\b", subject or "", re.IGNORECASE)
+    if not m:
+        return None
+    qid = int(m.group(1))
+    if not (answer or "").strip():
+        return f"Your reply for Q{qid} looked empty, so nothing was sent."
+    return handle_paul_answer(f"Q{qid} {answer.strip()}")
 
 
 # --- Paul answering --------------------------------------------------------
