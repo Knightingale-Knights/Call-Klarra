@@ -750,7 +750,11 @@ def handle_email_reply(from_email: str, mailbox_hash: str, subject: str, answer:
     m = re.search(r"q\s*(\d+)", mailbox_hash or "", re.IGNORECASE) or \
         re.search(r"\bq(\d+)\b", subject or "", re.IGNORECASE)
     if not m:
-        return None
+        # A reply to the overnight round-up: one "Q207 <answer>" per line.
+        results = [handle_paul_answer(line.strip()) for line in (answer or "").splitlines()
+                   if ANSWER_PATTERN.match(line.strip())]
+        results = [r for r in results if r]
+        return "\n\n".join(results) or None
     qid = int(m.group(1))
     if not (answer or "").strip():
         return f"Your reply for Q{qid} looked empty, so nothing was sent."
@@ -1107,11 +1111,41 @@ def send_overnight_summary() -> int:
     if not rows:
         return 0
     rows.sort(key=lambda q: q["id"])
+    if _email_overnight(rows):
+        return len(rows)
     lines = [f"Q{q['id']} {q.get('carer_name') or 'carer'}: {q['question'][:80]}\n> {(q.get('reply_sent') or '')[:120]}"
              for q in rows]
     _text_paul(f"Overnight I answered {len(rows)}:\n\n" + "\n\n".join(lines)
                + "\n\nReply Q# + the right answer if any were wrong.")
     return len(rows)
+
+
+def _email_overnight(rows: list[dict]) -> bool:
+    """The 5am round-up by email (full questions and replies). True if sent; else it's texted."""
+    if not email_ready():
+        return False
+    try:
+        try:
+            reply_to = _inbound_address() or None
+        except Exception:
+            reply_to = None
+        text = (f"Overnight I answered {len(rows)}:\n\n" + "\n\n".join(
+            f"Q{q['id']} {q.get('carer_name') or 'carer'}: {q['question']}\nI replied: {q.get('reply_sent') or ''}"
+            for q in rows) + "\n\nIf any were wrong, reply to this email with Q# + the right answer "
+            "(one per line), or text me the same.")
+        items = "".join(
+            f"<div style='margin:0 0 16px'><b>Q{q['id']} {_esc(q.get('carer_name') or 'carer')}:</b> "
+            f"{_esc(q['question'])}<div style='margin-top:4px;padding:8px 12px;background:#f4f1ec;"
+            f"border-radius:6px'>{_esc(q.get('reply_sent') or '')}</div></div>" for q in rows)
+        html = (f"<div style='font-family:Arial,sans-serif;font-size:14px;color:#222'>"
+                f"<p>Overnight I answered {len(rows)}:</p>{items}<p style='color:#888'>If any were "
+                f"wrong, reply to this email with Q# + the right answer (one per line), or text me "
+                f"the same.</p></div>")
+        send_email(paul_email(), f"Klarra overnight: {len(rows)} answered", text, html, reply_to=reply_to)
+        return True
+    except Exception:
+        logger.exception("Overnight summary email failed, texting instead")
+        return False
 
 
 def _app_loop() -> None:
