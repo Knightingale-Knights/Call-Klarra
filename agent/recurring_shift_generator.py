@@ -225,10 +225,10 @@ def generate_for_template(template: dict) -> tuple | None:
     failed). main() uses this to know which nurses to text and which shifts to list."""
     target_date = next_target_date(template)
 
-    # Only ever one week ahead (through the Saturday after next when run on a Friday), so an extra
-    # run, such as the one Railway starts on every deploy, never adds a second week of shifts.
+    # Only ever one week ahead (Friday run: Monday to the Sunday after next, 3 to 9 days out), so an
+    # extra run, such as the one Railway starts on every deploy, never adds a second week of shifts.
     today = datetime.now(ZoneInfo("Australia/Melbourne")).date()
-    if target_date > (today + timedelta(days=8)).isoformat():
+    if target_date > (today + timedelta(days=9)).isoformat():
         logger.info("Template %s: next shift %s is already more than a week out, skipping",
                     template["id"], target_date)
         return None
