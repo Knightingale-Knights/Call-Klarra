@@ -779,6 +779,18 @@ def nurse_bubble_id(nurse_id: int) -> str | None:
     return r.data[0].get("bubble_user_id")
 
 
+def carer_is_away(carer_bubble_id: str, date: str) -> bool:
+    """True if the carer has told us they're away (holiday or sick) on this date, in the
+    Knightingale app. Errors count as not away, so a shift is never left without its carer
+    just because the check failed."""
+    try:
+        r = get_client().rpc("carer_is_away", {"carer_ext": carer_bubble_id, "on_day": date}).execute()
+        return r.data is True
+    except Exception:
+        logger.exception("Away check failed for %s on %s", carer_bubble_id, date)
+        return False
+
+
 def claim_shift(shift_request_id: int, nurse_id: int, offer_id: str) -> bool:
     """Atomically award a shift to the nurse who just said YES.
 

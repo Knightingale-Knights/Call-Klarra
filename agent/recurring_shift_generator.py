@@ -151,9 +151,11 @@ def next_target_date(template: dict) -> str:
     return (today + timedelta(days=days_ahead)).isoformat()
 
 
-def create_bubble_shift(template: dict, target_date: str) -> str | None:
+def create_bubble_shift(template: dict, target_date: str, away: bool = False) -> str | None:
     """Create the Shift object in Bubble with the same fields as Paul's manual
     'Create a new Shift' workflow, using this template's stored, fixed values.
+    If the carer is away that day, the shift is made with no carer (and not marked
+    recurring, so filling it doesn't move the series to the cover carer).
     Returns the new shift's Bubble _id, or None on failure."""
     carer_bubble_id = db.nurse_bubble_id(template["nurse_id"])
     participant_bid = db.participant_bubble_id(template["participant_id"])
@@ -194,6 +196,10 @@ def create_bubble_shift(template: dict, target_date: str) -> str | None:
         # convention as accepted/cancelled/attended/invoiced above.
         "recurring": "yes",
     }
+    if away:
+        for k in ("carer", "recurring"):
+            payload.pop(k)
+        payload["accepted"] = "no"
     try:
         r = requests.post(f"{BUBBLE_BASE}/shift", headers=BUBBLE_HEADERS,
                           json=payload, timeout=20)
@@ -238,7 +244,9 @@ def generate_for_template(template: dict) -> tuple | None:
                     template["id"], target_date)
         return None
 
-    new_bubble_id = create_bubble_shift(template, target_date)
+    # Carer away that day (holiday or sick, from the Knightingale app): make the shift with no carer.
+    away = db.carer_is_away(db.nurse_bubble_id(template["nurse_id"]) or "", target_date)
+    new_bubble_id = create_bubble_shift(template, target_date, away)
     if not new_bubble_id:
         return None
 
@@ -254,10 +262,15 @@ def generate_for_template(template: dict) -> tuple | None:
         shift_type=shift_type,
         start_time=start_ts,
         end_time=end_ts,
-        status="confirmed",
+        status="open" if away else "confirmed",
         participant_id=template["participant_id"],
         recurring_template_id=template["id"],
     )
+
+    if away:
+        logger.info("Generated shift %s for template %s (%s %s) with no carer: carer is away",
+                    new_bubble_id, template["id"], target_date, shift_type)
+        return None
 
     db.assign_availability(template["nurse_id"], target_date, shift_type)
     avail_bubble_id = db.get_availability_bubble_id(
