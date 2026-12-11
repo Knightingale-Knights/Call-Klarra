@@ -215,14 +215,20 @@ def sync_nurses(since: datetime | None = None):
             skipped_no_phone += 1
             continue
         addr = (u.get("address") or {}).get("address") if isinstance(u.get("address"), dict) else None
-        nid = db.upsert_nurse(
-            bubble_id=u["_id"],
-            first_name=u.get("first name", ""),
-            last_name=u.get("last name", ""),
-            phone=phone,
-            role=role,
-            address=addr,
-        )
+        try:
+            nid = db.upsert_nurse(
+                bubble_id=u["_id"],
+                first_name=u.get("first name", ""),
+                last_name=u.get("last name", ""),
+                phone=phone,
+                role=role,
+                address=addr,
+            )
+        except Exception:
+            # e.g. two carers with the same phone number: skip this one rather than stop the whole sync
+            # (availability and shifts are synced after nurses).
+            logger.exception("Skipped nurse %s (%s %s)", u["_id"], u.get("first name", ""), u.get("last name", ""))
+            continue
         slugs = [db.FACILITY_NAME_TO_SLUG[n] for n in (u.get("work locations") or [])
                  if n in db.FACILITY_NAME_TO_SLUG]
         db.set_nurse_approvals(nid, slugs)
