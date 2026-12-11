@@ -238,6 +238,21 @@ def sync_nurses(since: datetime | None = None):
                        ", ".join(sorted(_unmapped_roles)))
 
 
+def melb_date(iso: str) -> str:
+    """The Melbourne calendar day of an ISO timestamp. The app stores a day as Melbourne midnight, which in UTC
+    is the afternoon before, so slicing the ISO string gives the day before."""
+    try:
+        from zoneinfo import ZoneInfo
+        import re
+        t = re.sub(r"\.\d+", "", str(iso)).replace("Z", "+00:00")  # older Pythons can't read fractions or Z
+        dt = datetime.fromisoformat(t)
+        if dt.tzinfo is None:
+            return str(iso)[:10]
+        return dt.astimezone(ZoneInfo("Australia/Melbourne")).date().isoformat()
+    except ValueError:
+        return str(iso)[:10]
+
+
 def sync_availability(since: datetime | None = None):
     from datetime import date as _date
     today = _date.today().isoformat()
@@ -256,7 +271,7 @@ def sync_availability(since: datetime | None = None):
         nid = db.nurse_id_by_bubble(carer_bubble_id)
         if not nid:
             continue  # nurse not synced (inactive / no role)
-        date_only = date[:10]  # ISO -> YYYY-MM-DD
+        date_only = melb_date(date)  # ISO -> Melbourne YYYY-MM-DD
         db.upsert_availability(nid, date_only, shift, bubble_id=a["_id"])
         synced += 1
     logger.info("Synced %d availability records", synced)
@@ -298,7 +313,7 @@ def sync_shifts(since: datetime | None = None):
         fid = db.facility_id_by_slug(slug)
         if not (nid and fid):
             continue
-        date_only = date[:10]
+        date_only = melb_date(date)
         start_ts = f"{date_only} {num_to_time(st)}+10"
         # Overnight shift: if end time is earlier than start, it ends the next day.
         if int(et) <= int(st):
