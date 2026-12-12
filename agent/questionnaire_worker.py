@@ -23,8 +23,7 @@ Env:
   QUESTIONNAIRE_TEST_SHIFT        Bubble shift id to test with (else ONLY's next shift)
   QUESTIONNAIRE_SKIP_CHECKIN=1    don't wait for the carer's check in (testing)
   QUESTIONNAIRE_TEST_SECTION      force a section in test mode (e.g. Home Safety)
-  QUESTIONNAIRE_BUBBLE_BASE       Bubble Data API base (dev: https://knightingale.com.au/version-test/api/1.1/obj)
-  plus the usual BUBBLE_API_TOKEN, SUPABASE_*, TWILIO_*, ANTHROPIC_API_KEY, KLARRA_MODE.
+  plus the usual KNIGHTINGALE_API_TOKEN (see knightingale_api.py), SUPABASE_*, TWILIO_*, ANTHROPIC_API_KEY, KLARRA_MODE.
 
 Run:  python agent/questionnaire_worker.py
 """
@@ -233,7 +232,7 @@ def schedule_test_now() -> None:
 def main():
     last_heads_up = 0.0
     logger.info("Questionnaire worker started (KLARRA_MODE=%s, only=%s, bubble=%s)",
-                db.KLARRA_MODE, ONLY, q.BUBBLE_BASE)
+                db.KLARRA_MODE, ONLY, q.API_BASE)
     if TEST_NOW:
         try:
             schedule_test_now()

@@ -40,6 +40,7 @@ from zoneinfo import ZoneInfo
 import requests
 
 import db
+import knightingale_api
 
 logger = logging.getLogger("knightingale-checkin")
 
@@ -53,7 +54,7 @@ POLL_SECONDS = 300
 PAUSED_TEXTS = os.environ.get("CARER_CHECKIN_ENABLED") != "1"
 # First day texts may go out (YYYY-MM-DD, Melbourne).
 START_DATE = os.environ.get("CHECKIN_START_DATE", "2026-10-22")
-BUBBLE_BASE = "https://knightingale.com.au/api/1.1/obj"
+API_BASE = knightingale_api.BASE  # the Knightingale app on Vercel, never Bubble
 
 YES = {"yes", "y", "yep", "yeah", "yes please", "yup", "sure", "definitely", "absolutely",
        "of course", "yes i would", "yes i do", "i would", "still keen", "keen"}
@@ -61,8 +62,8 @@ NO = {"no", "n", "nope", "nah", "no thanks", "no thank you", "not anymore", "no 
       "not interested", "no sorry"}
 
 
-def _bubble_headers() -> dict:
-    return {"Authorization": f"Bearer {os.environ['BUBBLE_API_TOKEN']}"}
+def _api_headers() -> dict:
+    return knightingale_api.headers()
 
 
 def _message(first_name: str) -> str:
@@ -99,7 +100,7 @@ def _still_active_in_bubble(bubble_user_id: str | None) -> bool:
     if not bubble_user_id:
         return False
     try:
-        r = requests.get(f"{BUBBLE_BASE}/user/{bubble_user_id}", headers=_bubble_headers(),
+        r = requests.get(f"{API_BASE}/user/{bubble_user_id}", headers=_api_headers(),
                          timeout=20)
         if r.status_code == 404:
             return False
@@ -120,7 +121,7 @@ def _account_older_than(nurse_id: int, bubble_user_id: str | None, days: int = 3
     created = None
     try:
         if bubble_user_id:
-            r = requests.get(f"{BUBBLE_BASE}/user/{bubble_user_id}", headers=_bubble_headers(),
+            r = requests.get(f"{API_BASE}/user/{bubble_user_id}", headers=_api_headers(),
                              timeout=20)
             if r.ok:
                 created = r.json().get("response", {}).get("Created Date")
@@ -143,7 +144,7 @@ def _bubble_search(datatype: str, constraints: list, limit: int = 20) -> list[di
     """Search a Bubble data type. Returns None if the request failed."""
     import json
     try:
-        r = requests.get(f"{BUBBLE_BASE}/{datatype}", headers=_bubble_headers(), timeout=20,
+        r = requests.get(f"{API_BASE}/{datatype}", headers=_api_headers(), timeout=20,
                          params={"limit": limit, "constraints": json.dumps(constraints)})
         r.raise_for_status()
         return r.json().get("response", {}).get("results", [])
@@ -438,10 +439,10 @@ def start_worker() -> None:
 def _reactivate_in_bubble(bubble_user_id: str | None) -> bool:
     if not bubble_user_id:
         return False
-    url = f"{BUBBLE_BASE}/user/{bubble_user_id}"
+    url = f"{API_BASE}/user/{bubble_user_id}"
     for status_value in (True, "yes"):
         try:
-            r = requests.patch(url, headers=_bubble_headers(), timeout=20,
+            r = requests.patch(url, headers=_api_headers(), timeout=20,
                                json={"active": True, "account status": status_value})
             if r.ok:
                 return True
@@ -456,10 +457,10 @@ def _deactivate_in_bubble(bubble_user_id: str | None) -> bool:
     values first, then the text 'no', in case account status is a text field."""
     if not bubble_user_id:
         return False
-    url = f"{BUBBLE_BASE}/user/{bubble_user_id}"
+    url = f"{API_BASE}/user/{bubble_user_id}"
     for status_value in (False, "no"):
         try:
-            r = requests.patch(url, headers=_bubble_headers(), timeout=20,
+            r = requests.patch(url, headers=_api_headers(), timeout=20,
                                json={"active": False, "account status": status_value})
             if r.ok:
                 return True

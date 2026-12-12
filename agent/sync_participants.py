@@ -14,14 +14,13 @@ os.environ.setdefault("SSL_CERT_FILE", certifi.where())
 
 from dotenv import load_dotenv
 import db
+import knightingale_api
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("participant-sync")
 
-BASE = "https://knightingale.com.au/api/1.1/obj"
-TOKEN = os.environ["BUBBLE_API_TOKEN"]
-HEADERS = {"Authorization": f"Bearer {TOKEN}"}
+BASE = knightingale_api.BASE  # the Knightingale app on Vercel, never Bubble
 
 
 def fetch_all(datatype: str, constraints: list | None = None) -> list[dict]:
@@ -33,7 +32,7 @@ def fetch_all(datatype: str, constraints: list | None = None) -> list[dict]:
         params["constraints"] = json.dumps(constraints)
     while True:
         params["cursor"] = cursor
-        r = requests.get(f"{BASE}/{datatype}", headers=HEADERS, params=params, timeout=30)
+        r = requests.get(f"{BASE}/{datatype}", headers=knightingale_api.headers(), params=params, timeout=30)
         r.raise_for_status()
         payload = r.json()["response"]
         batch = payload.get("results", [])

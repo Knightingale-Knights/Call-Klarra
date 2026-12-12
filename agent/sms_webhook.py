@@ -61,6 +61,7 @@ import anthropic
 import requests
 
 import db
+import knightingale_api
 import admin_agent
 import questionnaire_sms
 import helpdesk
@@ -74,9 +75,7 @@ logger = logging.getLogger("knightingale-sms")
 
 app = Flask(__name__)
 
-BUBBLE_BASE = "https://knightingale.com.au/api/1.1/obj"
-BUBBLE_TOKEN = os.environ["BUBBLE_API_TOKEN"]
-BUBBLE_HEADERS = {"Authorization": f"Bearer {BUBBLE_TOKEN}"}
+API_BASE = knightingale_api.BASE  # the Knightingale app on Vercel, never Bubble
 
 # Roles Knightingale staffs. Must match the values sync_bubble.py writes to
 # nurses.role — get_candidate_pool matches on this string exactly, so a request
@@ -553,8 +552,8 @@ def handle_text_nurse_command(parsed: dict) -> Response:
 
 def _delete_bubble_shift(bubble_shift_id: str) -> None:
     try:
-        r = requests.delete(f"{BUBBLE_BASE}/shift/{bubble_shift_id}",
-                            headers=BUBBLE_HEADERS, timeout=15)
+        r = requests.delete(f"{API_BASE}/shift/{bubble_shift_id}",
+                            headers=knightingale_api.headers(), timeout=15)
         r.raise_for_status()
     except Exception:
         logger.exception("Failed to delete Bubble shift %s", bubble_shift_id)

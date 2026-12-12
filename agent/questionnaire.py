@@ -26,11 +26,12 @@ from zoneinfo import ZoneInfo
 import requests
 
 import db
+import knightingale_api
 
 logger = logging.getLogger("knightingale-agent.questionnaire")
 
 MELB = ZoneInfo("Australia/Melbourne")
-BUBBLE_BASE = os.environ.get("QUESTIONNAIRE_BUBBLE_BASE", "https://knightingale.com.au/api/1.1/obj").rstrip("/")
+API_BASE = knightingale_api.BASE  # the Knightingale app on Vercel, never Bubble
 
 ANSWER = ["Yes", "No", "Unknown"]
 SAFETY = ["Safe", "Unsafe", "N/A"]
@@ -270,7 +271,7 @@ SECTION_ORDER = ["Health Profile", "Daily Living", "Risk Assessment", "Home Safe
 # ---------- helpers ----------
 
 def _headers():
-    return {"Authorization": f"Bearer {os.environ['BUBBLE_API_TOKEN']}"}
+    return knightingale_api.headers()
 
 
 # Bubble field names that differ from the Supabase column names.
@@ -300,7 +301,7 @@ def bubble_get(datatype: str, constraints: list, limit: int = 100, **params) -> 
     results, cursor = [], 0
     while True:
         p = {"constraints": json.dumps(constraints), "limit": limit, "cursor": cursor, **params}
-        r = requests.get(f"{BUBBLE_BASE}/{datatype}", headers=_headers(), params=p, timeout=30)
+        r = requests.get(f"{API_BASE}/{datatype}", headers=_headers(), params=p, timeout=30)
         r.raise_for_status()
         resp = r.json()["response"]
         batch = resp.get("results", [])
@@ -311,7 +312,7 @@ def bubble_get(datatype: str, constraints: list, limit: int = 100, **params) -> 
 
 
 def bubble_get_by_id(datatype: str, bubble_id: str) -> dict | None:
-    r = requests.get(f"{BUBBLE_BASE}/{datatype}/{bubble_id}", headers=_headers(), timeout=20)
+    r = requests.get(f"{API_BASE}/{datatype}/{bubble_id}", headers=_headers(), timeout=20)
     if r.status_code in (400, 404):
         return None
     r.raise_for_status()
@@ -319,7 +320,7 @@ def bubble_get_by_id(datatype: str, bubble_id: str) -> dict | None:
 
 
 def bubble_user(bubble_id: str) -> dict:
-    r = requests.get(f"{BUBBLE_BASE}/user/{bubble_id}", headers=_headers(), timeout=20)
+    r = requests.get(f"{API_BASE}/user/{bubble_id}", headers=_headers(), timeout=20)
     r.raise_for_status()
     return r.json()["response"]
 
@@ -350,11 +351,11 @@ def _send(method: str, url: str, fields: dict) -> requests.Response:
 
 
 def bubble_patch(datatype: str, bubble_id: str, fields: dict) -> None:
-    _send("PATCH", f"{BUBBLE_BASE}/{datatype}/{bubble_id}", fields)
+    _send("PATCH", f"{API_BASE}/{datatype}/{bubble_id}", fields)
 
 
 def bubble_create(datatype: str, fields: dict) -> str:
-    return _send("POST", f"{BUBBLE_BASE}/{datatype}", fields).json()["id"]
+    return _send("POST", f"{API_BASE}/{datatype}", fields).json()["id"]
 
 
 def first_name(user: dict) -> str:

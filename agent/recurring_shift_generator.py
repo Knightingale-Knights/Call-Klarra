@@ -28,14 +28,13 @@ from dotenv import load_dotenv
 import requests
 
 import db
+import knightingale_api
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("recurring-shift-generator")
 
-BUBBLE_BASE = "https://knightingale.com.au/api/1.1/obj"
-BUBBLE_TOKEN = os.environ["BUBBLE_API_TOKEN"]
-BUBBLE_HEADERS = {"Authorization": f"Bearer {BUBBLE_TOKEN}"}
+API_BASE = knightingale_api.BASE  # the Knightingale app on Vercel, never Bubble
 
 
 def hhmm(t) -> str:
@@ -108,8 +107,8 @@ def build_timestamps(date_str: str, start_hhmm: str, end_hhmm: str) -> tuple[str
 def push_availability_to_bubble(availability_bubble_id: str, available: bool) -> None:
     try:
         r = requests.patch(
-            f"{BUBBLE_BASE}/availability/{availability_bubble_id}",
-            headers=BUBBLE_HEADERS,
+            f"{API_BASE}/availability/{availability_bubble_id}",
+            headers=knightingale_api.headers(),
             json={"available": available},
             timeout=15,
         )
@@ -201,7 +200,7 @@ def create_bubble_shift(template: dict, target_date: str, away: bool = False) ->
             payload.pop(k)
         payload["accepted"] = "no"
     try:
-        r = requests.post(f"{BUBBLE_BASE}/shift", headers=BUBBLE_HEADERS,
+        r = requests.post(f"{API_BASE}/shift", headers=knightingale_api.headers(),
                           json=payload, timeout=20)
         if not r.ok:
             logger.error("Bubble rejected shift create for template %s: %s %s\nPayload: %s",

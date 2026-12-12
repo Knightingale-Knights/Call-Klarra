@@ -45,6 +45,7 @@ import anthropic
 import requests
 
 import db
+import knightingale_api
 import reminders
 import helpdesk
 import klarra_data
@@ -699,7 +700,7 @@ def tool_check_replies(date=None, **_):
 
 # --- create_shift ----------------------------------------------------------
 
-BUBBLE_BASE = "https://knightingale.com.au/api/1.1/obj"
+API_BASE = knightingale_api.BASE  # the Knightingale app on Vercel, never Bubble
 
 # Standard shift times per site: slug -> block -> [(code, start, end)].
 SHIFT_TIMES = {
@@ -770,8 +771,8 @@ def _location_id(slug: str) -> str | None:
     return None
 
 
-def _bubble_headers() -> dict:
-    return {"Authorization": f"Bearer {os.environ['BUBBLE_API_TOKEN']}"}
+def _api_headers() -> dict:
+    return knightingale_api.headers()
 
 
 # Victorian public holidays (from the `holidays` package data). Extend each year.
@@ -826,7 +827,7 @@ def _get_pricing(name: str) -> dict | None:
     last = None
     for endpoint in ("residentialpricings", "residentialpricing"):
         r = requests.get(
-            f"{BUBBLE_BASE}/{endpoint}", headers=_bubble_headers(), timeout=20,
+            f"{API_BASE}/{endpoint}", headers=_api_headers(), timeout=20,
             params={"constraints": json.dumps(constraints), "limit": 5},
         )
         if r.status_code == 404:
@@ -849,7 +850,7 @@ def _find_shift_template(location_id: str, start_num: int, role: str):
         {"key": "cancelled", "constraint_type": "equals", "value": "no"},
     ]
     r = requests.get(
-        f"{BUBBLE_BASE}/shift", headers=_bubble_headers(), timeout=20,
+        f"{API_BASE}/shift", headers=_api_headers(), timeout=20,
         params={"constraints": json.dumps(constraints), "limit": 50,
                 "sort_field": "Created Date", "descending": "true"},
     )
@@ -869,7 +870,7 @@ def _bubble_location(location_id: str) -> dict:
     # The Bubble data type is "Locations", so its Data API path is /locations.
     r = None
     for endpoint in ("locations", "location"):
-        r = requests.get(f"{BUBBLE_BASE}/{endpoint}/{location_id}", headers=_bubble_headers(),
+        r = requests.get(f"{API_BASE}/{endpoint}/{location_id}", headers=_api_headers(),
                          timeout=20)
         if r.status_code != 404:
             break
@@ -1022,7 +1023,7 @@ def tool_create_shift(nurse_name, facility, date, shift_type, shift_code=None, _
     }
     payload = {k: v for k, v in payload.items() if v is not None}
 
-    r = requests.post(f"{BUBBLE_BASE}/shift", headers=_bubble_headers(),
+    r = requests.post(f"{API_BASE}/shift", headers=_api_headers(),
                       json=payload, timeout=20)
     if not r.ok:
         logger.error("Bubble rejected shift create: %s %s %s", r.status_code, r.text, payload)
@@ -1041,8 +1042,8 @@ def tool_create_shift(nurse_name, facility, date, shift_type, shift_code=None, _
         db.assign_availability(nurse["id"], date, shift_type)
         avail_bid = db.get_availability_bubble_id(nurse["id"], date, shift_type)
         if avail_bid:
-            ar = requests.patch(f"{BUBBLE_BASE}/availability/{avail_bid}",
-                                headers=_bubble_headers(), json={"available": False},
+            ar = requests.patch(f"{API_BASE}/availability/{avail_bid}",
+                                headers=_api_headers(), json={"available": False},
                                 timeout=15)
             ar.raise_for_status()
     except Exception:
@@ -1097,7 +1098,7 @@ def _get_ndis_pricing(item_no: str) -> dict | None:
     last = None
     for endpoint in ("ndispricing", "ndispricings"):
         r = requests.get(
-            f"{BUBBLE_BASE}/{endpoint}", headers=_bubble_headers(), timeout=20,
+            f"{API_BASE}/{endpoint}", headers=_api_headers(), timeout=20,
             params={"constraints": json.dumps(constraints), "limit": 5},
         )
         if r.status_code == 404:
@@ -1111,7 +1112,7 @@ def _get_ndis_pricing(item_no: str) -> dict | None:
 
 
 def _bubble_user(bubble_id: str) -> dict:
-    r = requests.get(f"{BUBBLE_BASE}/user/{bubble_id}", headers=_bubble_headers(), timeout=20)
+    r = requests.get(f"{API_BASE}/user/{bubble_id}", headers=_api_headers(), timeout=20)
     r.raise_for_status()
     return r.json().get("response", {})
 
@@ -1251,7 +1252,7 @@ def tool_create_ndis_shift(nurse_name, participant, date, start_time, end_time,
     }
     payload = {k: v for k, v in payload.items() if v is not None}
 
-    r = requests.post(f"{BUBBLE_BASE}/shift", headers=_bubble_headers(),
+    r = requests.post(f"{API_BASE}/shift", headers=_api_headers(),
                       json=payload, timeout=20)
     if not r.ok:
         logger.error("Bubble rejected NDIS shift create: %s %s %s", r.status_code, r.text, payload)
@@ -1271,8 +1272,8 @@ def tool_create_ndis_shift(nurse_name, participant, date, start_time, end_time,
         db.assign_availability(nurse["id"], date, shift_type)
         avail_bid = db.get_availability_bubble_id(nurse["id"], date, shift_type)
         if avail_bid:
-            ar = requests.patch(f"{BUBBLE_BASE}/availability/{avail_bid}",
-                                headers=_bubble_headers(), json={"available": False},
+            ar = requests.patch(f"{API_BASE}/availability/{avail_bid}",
+                                headers=_api_headers(), json={"available": False},
                                 timeout=15)
             ar.raise_for_status()
     except Exception:

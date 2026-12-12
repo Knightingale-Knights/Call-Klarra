@@ -62,6 +62,7 @@ from flask import Flask, request, jsonify
 import requests
 
 import db
+import knightingale_api
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO)
@@ -69,9 +70,7 @@ logger = logging.getLogger("shift-sync")
 
 app = Flask(__name__)
 
-BUBBLE_BASE = "https://knightingale.com.au/api/1.1/obj"
-BUBBLE_TOKEN = os.environ["BUBBLE_API_TOKEN"]
-BUBBLE_HEADERS = {"Authorization": f"Bearer {BUBBLE_TOKEN}"}
+API_BASE = knightingale_api.BASE  # the Knightingale app on Vercel, never Bubble
 
 
 def num_to_hhmm(n) -> str:
@@ -130,8 +129,8 @@ def push_availability_to_bubble(availability_bubble_id: str, available: bool) ->
     """PATCH the Availability record's own 'available' field back in Bubble."""
     try:
         r = requests.patch(
-            f"{BUBBLE_BASE}/availability/{availability_bubble_id}",
-            headers=BUBBLE_HEADERS,
+            f"{API_BASE}/availability/{availability_bubble_id}",
+            headers=knightingale_api.headers(),
             json={"available": available},
             timeout=15,
         )

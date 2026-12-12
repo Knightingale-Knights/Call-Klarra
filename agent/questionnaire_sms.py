@@ -237,7 +237,7 @@ def start(session: dict, carer: dict, participant: dict, phone: str) -> None:
         "fields": fields, "pos": 0, "asked": [], "unanswered": [], "transcript": [],
         "record_id": record["_id"],
         "participant_name": q.first_name(participant), "carer_name": q.first_name(carer),
-        "pronouns": q.pronouns(participant), "bubble_base": q.BUBBLE_BASE,
+        "pronouns": q.pronouns(participant),
         "reminded": False, "started_at": _now().isoformat(),
         "phase": None, "none_fields": [],
     }
@@ -359,12 +359,7 @@ def handle_inbound(phone: str, body: str) -> str | None:
     if not session or not session.get("state"):
         return None
     state = session["state"]
-    default_base = q.BUBBLE_BASE
-    q.BUBBLE_BASE = state.get("bubble_base") or default_base
-    try:
-        return _handle(session, state, body)
-    finally:
-        q.BUBBLE_BASE = default_base
+    return _handle(session, state, body)
 
 
 def _save(session: dict, state: dict, key: str, value: str, note: str = "") -> bool:
@@ -515,8 +510,6 @@ def check_timeouts() -> None:
         if not state or not last:
             continue
         idle = now - _ts(last)
-        default_base = q.BUBBLE_BASE
-        q.BUBBLE_BASE = state.get("bubble_base") or default_base
         try:
             if idle >= CLOSE_AFTER:
                 key = state["fields"][state["pos"]]
@@ -534,5 +527,3 @@ def check_timeouts() -> None:
                     {"state": state}).eq("id", session["id"]).execute()
         except Exception:
             logger.exception("Timeout handling failed for session %s", session["id"])
-        finally:
-            q.BUBBLE_BASE = default_base

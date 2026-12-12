@@ -37,7 +37,6 @@ PLAN_TYPE = "riskmanagementplan"
 RISK_API_URL = os.environ.get(
     "RISK_API_URL", "https://risk-emergency-generator.vercel.app/api/generate-risk-treatment")
 SECTIONS = ("Risk Assessment", "Home Safety")
-TEST_BASE_MARK = "/version-test/"
 
 HAZARD_LABELS = {
     "smoker in home": "Smoking in the home",
@@ -135,8 +134,6 @@ def existing_risks(participant_bid: str) -> list[str]:
 
 def treatment(participant_bid: str, risk: str) -> str:
     body = {"participantId": participant_bid, "risk": risk}
-    if TEST_BASE_MARK in q.BUBBLE_BASE:
-        body["version"] = "test"
     r = requests.post(RISK_API_URL, json=body, timeout=180)
     r.raise_for_status()
     return (r.json() or {}).get("riskTreatment", "").strip()
@@ -205,12 +202,8 @@ def process_pending() -> None:
         state["plans_done"] = True  # mark first: a failure never loops; re-runs dedupe anyway
         db.get_client().table("questionnaire_sessions").update(
             {"state": state}).eq("id", s["id"]).execute()
-        default_base = q.BUBBLE_BASE
-        q.BUBBLE_BASE = state.get("bubble_base") or default_base
         try:
             create_plans(s["section"], s["participant_bubble_id"],
                          state.get("participant_name") or "the participant")
         except Exception:
             logger.exception("Risk plans failed for session %s", s["id"])
-        finally:
-            q.BUBBLE_BASE = default_base
