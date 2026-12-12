@@ -28,6 +28,7 @@ Bubble workflow contract (on shift created/edited), POST form fields:
   frequency             - optional: weekly, fortnightly or monthly (omit to leave a series as it is; new = weekly)
   facility_slug         - one of the known facility slugs, OR
   participant_bubble_id - the Participant thing's _id (send exactly one of these two)
+  participant_name      - the participant's name; used to add a participant Klarra doesn't know yet
 
   Only needed when recurring is true (captured once, on the template):
   coordinator_bubble_id - the participant's coordinator's _id
@@ -150,24 +151,17 @@ def _num(v):
         return None
 
 
-def ensure_participant(bubble_id: str) -> int | None:
+def ensure_participant(bubble_id: str, name: str | None) -> int | None:
     """Supabase id for this participant. If they are not in Supabase yet (a participant
-    added in Bubble since the last participant sync), fetch them from Bubble and add
-    them now, named by first name like sync_participants.py does. None if Bubble
-    cannot supply them either."""
+    added since the last participant sync), add them now from the name the Knightingale
+    app sent with the shift, named by first name like sync_participants.py does. Never
+    looks anything up in Bubble. None if no name was sent."""
     pid = db.participant_id_by_bubble(bubble_id)
     if pid:
         return pid
-    try:
-        r = requests.get(f"{BUBBLE_BASE}/user/{bubble_id}", headers=BUBBLE_HEADERS, timeout=15)
-        r.raise_for_status()
-        user = r.json().get("response") or {}
-    except Exception:
-        logger.exception("Could not fetch participant %s from Bubble", bubble_id)
-        return None
-    name = user.get("first name")
+    name = (name or "").strip().split(" ")[0] if name else ""
     if not name:
-        logger.warning("Participant %s has no first name in Bubble, not added", bubble_id)
+        logger.warning("Participant %s is not in Supabase and no participant_name was sent, not added", bubble_id)
         return None
     resp = db.get_client().table("participants").insert(
         {"name": name, "bubble_id": bubble_id}
@@ -210,11 +204,11 @@ def shift_sync():
         return jsonify({"error": f"unknown nurse_bubble_id {nurse_bubble_id}"}), 404
 
     facility_id = db.facility_id_by_slug(facility_slug) if facility_slug else None
-    participant_id = (ensure_participant(participant_bubble_id)
+    participant_id = (ensure_participant(participant_bubble_id, f.get("participant_name"))
                       if participant_bubble_id else None)
     if not facility_id and not participant_id:
         return jsonify({"error": "must supply facility_slug or participant_bubble_id "
-                                 "(or the participant could not be found in Bubble)"}), 400
+                                 "(and participant_name for a participant Klarra doesn't know yet)"}), 400
 
     # Is this an EDIT of a shift that already belongs to a weekly series?
     existing_shift = db.get_shift_by_bubble_id(shift_bubble_id)
