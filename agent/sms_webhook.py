@@ -67,6 +67,7 @@ import questionnaire_sms
 import helpdesk
 import carer_shift_change
 import carer_checkin
+import roster_check
 import reminders
 
 load_dotenv()
@@ -917,6 +918,16 @@ def sms():
             return twiml_reply(q_reply)
     except Exception:
         logger.exception("Questionnaire SMS handling failed, continuing normal routing")
+
+    # A carer answering a roster check ("you're rostered on Christmas Day, is that ok?").
+    # Inert unless this number has a check waiting for a reply.
+    if not _is_admin_number(from_number):
+        try:
+            rc_reply = roster_check.handle_reply(from_number, body)
+            if rc_reply:
+                return twiml_reply(rc_reply)
+        except Exception:
+            logger.exception("Roster check reply handling failed, continuing normal routing")
 
     # Courtesy: a bare thank-you gets a friendly reply, no shift parsing.
     if body.strip().lower().strip("!.") in ("thanks", "thank you", "ta", "cheers", "thankyou"):
