@@ -9,6 +9,7 @@ Replies (routed here by sms_webhook while a check is open, 7 days):
   A clear yes ("yes", "yep all good", "no worries")  -> marked yes, carer thanked. Nothing to Paul.
   Anything else (a no, "can't", a question)          -> marked not_ok, the carer is told Paul will
                                                         be in touch, and Paul gets their reply to cover.
+  No reply by followup_at (if set)                    -> one follow-up text (followup_message).
   No reply by the batch's deadline                   -> Paul gets one text listing them.
 
 Table: roster_checks (batch, carer_id, first_name, phone, days, message, send_after, deadline,
@@ -110,6 +111,26 @@ def send_due() -> int:
     return sent
 
 
+def send_followups() -> int:
+    """One follow-up text to carers who haven't replied by their followup_at."""
+    rows = (db.get_client().table("roster_checks").select("*")
+            .eq("status", "sent").is_("followup_sent_at", "null").not_.is_("followup_message", "null")
+            .lte("followup_at", _now().isoformat()).execute().data or [])
+    sent = 0
+    for r in rows:
+        claimed = (db.get_client().table("roster_checks").update({"followup_sent_at": _now().isoformat()})
+                   .eq("id", r["id"]).is_("followup_sent_at", "null").execute().data)
+        if not claimed:
+            continue
+        try:
+            db.send_sms(r["phone"], r["followup_message"])
+            _log(r["phone"], "out", r["followup_message"])
+            sent += 1
+        except Exception:
+            logger.exception("Roster check follow-up failed for %s", r.get("first_name"))
+    return sent
+
+
 def alert_no_replies() -> None:
     """Once a batch's deadline passes, one text to Paul naming everyone who hasn't replied."""
     due = (db.get_client().table("roster_checks").select("batch")
@@ -120,7 +141,8 @@ def alert_no_replies() -> None:
         if quiet:
             names = "; ".join(f"{r['first_name']} ({r['days']})" + (" [text failed]" if r["status"] == "failed" else "")
                               for r in quiet)
-            _text_paul(f"{batch} check: no reply from {names}. Please arrange cover.")
+            chased = " (after a follow-up text)" if any(r.get("followup_sent_at") for r in quiet) else ""
+            _text_paul(f"{batch} check: still no reply{chased} from {names}. Please arrange cover.")
         else:
             _text_paul(f"{batch} check: everyone has replied.")
         db.get_client().table("roster_checks").update({"deadline_alerted": True}).eq("batch", batch).execute()
@@ -128,7 +150,7 @@ def alert_no_replies() -> None:
 
 def _loop() -> None:
     while True:
-        for step in (send_due, alert_no_replies):
+        for step in (send_due, send_followups, alert_no_replies):
             try:
                 step()
             except Exception:
