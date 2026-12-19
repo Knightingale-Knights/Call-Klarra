@@ -11,7 +11,7 @@ Unknown number -> Klarra:
        draft   - 9pm to 5am Melbourne: sent straight away, listed in Paul's 5am email.
                  Daytime: the sender gets "Just a sec, working on this." and Paul gets
                  "P12 0412 345 678 said: ... I'd reply: ...".
-       unknown - holding text, and Paul is emailed the day's thread (text if email fails).
+       unknown - holding text; Paul gets a text and an email with the day's thread.
        ack     - bare "ok"/"thanks": no reply.
 
 Paul -> Klarra (text, or reply to the email):
@@ -241,9 +241,10 @@ def handle_text(phone: str, body: str) -> None:
 
     q = client.table("public_questions").insert({**row, "status": "pending"}).execute().data[0]
     _log(phone, "out", HOLDING_REPLY, source="holding", question_id=q["id"])
-    if not _email_question(q, who):
-        helpdesk._text_paul(f"P{q['id']} from {who} (unknown number):\n{body}\n\n"
-                            f"Reply P{q['id']} + your answer.")
+    # Paul gets both: a text, plus an email with the day's thread.
+    helpdesk._text_paul(f"P{q['id']} from {who} (unknown number):\n{body}\n\n"
+                        f"Reply P{q['id']} + your answer.")
+    _email_question(q, who)
 
 
 def start_text(phone: str, body: str) -> str:
