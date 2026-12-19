@@ -56,6 +56,7 @@ from dotenv import load_dotenv
 import db
 import reminders
 import helpdesk
+import public_helpdesk
 import carer_checkin
 import roster_check
 import carer_shift_change
@@ -478,6 +479,7 @@ def main():
                 db.KLARRA_MODE, POLL_SECONDS)
     reminders.start_worker()
     helpdesk.start_worker()
+    public_helpdesk.start_worker()
     carer_checkin.start_worker()
     roster_check.start_worker()
     carer_shift_change.start_worker()

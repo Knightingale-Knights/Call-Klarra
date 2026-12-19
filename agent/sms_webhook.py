@@ -40,7 +40,8 @@ Routing order matters, and is deliberately this order:
   5. A known carer (row in nurses) -> help desk (helpdesk.py): answers from saved
      answers or escalates to Paul as "Q12 ..."; Paul's "Q12 <answer>" reply is
      handled at the top of his admin routing, ahead of the admin agent.
-  6. Otherwise (unknown number, e.g. prospective client) -> redirect reply.
+  6. Otherwise (unknown number, e.g. prospective client) -> public_helpdesk.py: first
+     text gets the email redirect, later texts its own answer bank / Paul as "P12".
 
 Inbound calls hit /voice: a voicemail-style message, then hang up.
 
@@ -67,6 +68,7 @@ import knightingale_api
 import admin_agent
 import questionnaire_sms
 import helpdesk
+import public_helpdesk
 import carer_shift_change
 import carer_checkin
 import roster_check
@@ -890,7 +892,9 @@ def helpdesk_email():
 
     def work():
         try:
-            result = helpdesk.handle_email_reply(from_email, mailbox_hash, subject, answer)
+            result = public_helpdesk.handle_email_reply(from_email, mailbox_hash, subject, answer)
+            if result is None:
+                result = helpdesk.handle_email_reply(from_email, mailbox_hash, subject, answer)
         except Exception:
             logger.exception("Help desk email reply failed")
             result = "Something went wrong handling that reply. Text me Q# + your answer instead."
@@ -906,10 +910,7 @@ def helpdesk_email():
     return Response("ok", status=200)
 
 
-UNKNOWN_SENDER_REPLY = (
-    "Hi, thanks for texting me. For care enquiries please email "
-    "care@knightingale.com.au or klarra@knightingale.com.au."
-)
+UNKNOWN_SENDER_REPLY = public_helpdesk.FIRST_REPLY
 
 VOICEMAIL_SCRIPT = (
     "Hi, you've reached Klarra at Knightingale. I'm unable to take your call right now. "
@@ -985,6 +986,12 @@ def sms():
 
         # Help desk: Paul answering a carer's question ("Q12 <answer>"), or testing
         # the help desk himself ("? what's the uniform").
+        try:
+            public_answer = public_helpdesk.handle_paul_answer(body)
+            if public_answer:
+                return twiml_reply(public_answer)
+        except Exception:
+            logger.exception("Public help desk (admin side) failed, continuing normal routing")
         try:
             hd_answer = helpdesk.handle_paul_answer(body)
             if hd_answer:
@@ -1118,8 +1125,17 @@ def sms():
                 return twiml_reply(hd_reply)
         except Exception:
             logger.exception("Help desk failed, continuing normal routing")
-        # Unknown number (e.g. a prospective client) -> redirect to care@ / klarra@ email.
-        return twiml_reply(UNKNOWN_SENDER_REPLY)
+        # Unknown number (e.g. a prospective client): first text gets the email redirect,
+        # later ones go to the public help desk (its own answer bank, never the carers').
+        try:
+            public_reply = public_helpdesk.start_text(from_number, body)
+        except Exception:
+            logger.exception("Public help desk failed, sending redirect")
+            public_reply = UNKNOWN_SENDER_REPLY
+        if not public_reply:
+            return Response('<?xml version="1.0" encoding="UTF-8"?><Response></Response>',
+                            mimetype="text/xml")
+        return twiml_reply(public_reply)
 
     callback = from_number
     if db.DEV and from_number not in db.dev_testers():
