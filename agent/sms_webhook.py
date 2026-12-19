@@ -40,7 +40,9 @@ Routing order matters, and is deliberately this order:
   5. A known carer (row in nurses) -> help desk (helpdesk.py): answers from saved
      answers or escalates to Paul as "Q12 ..."; Paul's "Q12 <answer>" reply is
      handled at the top of his admin routing, ahead of the admin agent.
-  6. Otherwise -> afterhours chat / unrecognised-number fallback.
+  6. Otherwise (unknown number, e.g. prospective client) -> redirect reply.
+
+Inbound calls hit /voice: a voicemail-style message, then hang up.
 
 Run:  python agent/sms_webhook.py
 """
@@ -904,6 +906,29 @@ def helpdesk_email():
     return Response("ok", status=200)
 
 
+UNKNOWN_SENDER_REPLY = (
+    "Hi, thanks for contacting Knightingale. For care enquiries please email "
+    "care@knightingale.com.au or klarra@knightingale.com.au"
+)
+
+VOICEMAIL_SCRIPT = (
+    "Hi, you've reached Knightingale. We're unable to take your call right now. "
+    "Please email us at care at knightingale dot com dot au, "
+    "or klarra at knightingale dot com dot au, "
+    "and we'll get back to you as soon as possible. Thank you."
+)
+
+
+@app.route("/voice", methods=["GET", "POST"])
+def voice():
+    """Inbound calls: play a voicemail-style message, then hang up."""
+    from xml.sax.saxutils import escape
+    say = f'<Say voice="Polly.Olivia-Neural" language="en-AU">{escape(VOICEMAIL_SCRIPT)}</Say>'
+    body = (f'<?xml version="1.0" encoding="UTF-8"?><Response><Pause length="1"/>'
+            f'{say}<Hangup/></Response>')
+    return Response(body, mimetype="text/xml")
+
+
 @app.route("/sms", methods=["POST"])
 def sms():
     from_number = request.form.get("From")
@@ -1093,10 +1118,8 @@ def sms():
                 return twiml_reply(hd_reply)
         except Exception:
             logger.exception("Help desk failed, continuing normal routing")
-        # Unknown number. Afterhours -> have a conversation; daytime -> brief reply.
-        if _afterhours_now():
-            return handle_afterhours_chat(from_number, body)
-        return twiml_reply("Sorry, this number isn't recognised. Please contact Knightingale directly.")
+        # Unknown number (e.g. a prospective client) -> redirect to care@ / klarra@ email.
+        return twiml_reply(UNKNOWN_SENDER_REPLY)
 
     callback = from_number
     if db.DEV and from_number not in db.dev_testers():
