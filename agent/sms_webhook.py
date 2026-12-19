@@ -907,15 +907,15 @@ def helpdesk_email():
 
 
 UNKNOWN_SENDER_REPLY = (
-    "Hi, thanks for contacting Knightingale. For care enquiries please email "
-    "care@knightingale.com.au or klarra@knightingale.com.au"
+    "Hi, thanks for texting me. For care enquiries please email "
+    "care@knightingale.com.au or klarra@knightingale.com.au."
 )
 
 VOICEMAIL_SCRIPT = (
-    "Hi, you've reached Knightingale. We're unable to take your call right now. "
-    "Please email us at care at knightingale dot com dot au, "
-    "or klarra at knightingale dot com dot au, "
-    "and we'll get back to you as soon as possible. Thank you."
+    "Hi, you've reached Klarra at Knightingale. I'm unable to take your call right now. "
+    "Please email me at klarra at knightingale dot com dot au, "
+    "and cc care at knightingale dot com dot au, "
+    "and I'll get back to you as soon as possible. Thank you."
 )
 
 
