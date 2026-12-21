@@ -1333,7 +1333,7 @@ def tool_set_topic_mode(topic, mode, **_):
 
 # --- Knightingale app roster (shifts and events live there since the 22 Nov switch-over) ---
 
-APP_URL = (os.environ.get("CARERTEXTS_URL") or "https://knightingale.com.au").rstrip("/")
+APP_URL = (os.environ.get("CARERTEXTS_URL") or "https://app.knightingale.com.au").rstrip("/")
 APP_SECRET = (os.environ.get("CARERTEXTS_SECRET") or "").strip()
 
 

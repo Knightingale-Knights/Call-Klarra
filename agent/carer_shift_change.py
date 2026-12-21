@@ -46,7 +46,7 @@ logger = logging.getLogger("knightingale-carer-shifts")
 
 MODEL = "claude-sonnet-4-6"
 MELB = ZoneInfo("Australia/Melbourne")
-APP_URL = (os.environ.get("CARERTEXTS_URL") or "https://knightingale.com.au").rstrip("/")
+APP_URL = (os.environ.get("CARERTEXTS_URL") or "https://app.knightingale.com.au").rstrip("/")
 APP_SECRET = (os.environ.get("CARERTEXTS_SECRET") or "").strip()
 THREAD_MINUTES = 30
 MAX_STEPS = 8
