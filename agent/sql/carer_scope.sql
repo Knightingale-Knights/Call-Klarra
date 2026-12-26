@@ -42,9 +42,19 @@ do $$
 declare
   r record;
   s text := '(select %s from klarra_private.scope where txid = txid_current())';
+  -- Never shown: carers' own sensitive records, and anything about invoicing or funding.
   excluded text[] := array['bank_details','tfn_declarations','superannuation','identity_documents',
-                           'sms_outbox','text_log','account_nags','doc_recheck'];
-  reference text[] := array['locations','ndis_price_items','residential_prices','option_values',
+                           'sms_outbox','text_log','account_nags','doc_recheck',
+                           'invoices','ndis_quarters','support_arrangements','service_agreements',
+                           'uninvoiced_shifts','uninvoiced_travel','ndis_price_items','residential_prices',
+                           'wintringham_reports'];
+  -- Invoicing / funding columns removed from every view.
+  banned text[] := array['rate','revenue','revenue_rate','ndis_pricing','invoice','invoiced','needs_invoice',
+                         'invoiced_through_date','super_cost','workcover_cost','overhead_cost','total_cost',
+                         'payroll_tax_cost','rate_split','plan_start','plan_end','plan_manager','ndis_funding',
+                         'tax_file_number','csv'];
+  cols text;
+  reference text[] := array['locations','option_values',
                             'carer_notices','videos','review_tags','doc_examples'];
 begin
   for r in select table_name from information_schema.tables where table_schema = 'carer_scope' loop
@@ -62,23 +72,29 @@ begin
   loop
     if r.table_name = any(excluded) then
       continue;
+    end if;
+    select string_agg(quote_ident(column_name), ', ' order by ordinal_position) into cols
+    from information_schema.columns
+    where table_schema = 'app' and table_name = r.table_name and column_name <> all(banned);
+    if r.table_name is null then
+      continue;
     elsif r.table_name = 'users' then
       execute format(
-        'create view carer_scope.app_users with (security_barrier) as select * from app.users '
-        'where id = %s or id = any(%s)', format(s, 'app_carer'), format(s, 'participants') || '::uuid[]');
+        'create view carer_scope.app_users with (security_barrier) as select %s from app.users '
+        'where id = %s or id = any(%s)', cols, format(s, 'app_carer'), format(s, 'participants') || '::uuid[]');
     elsif r.has_p then
       execute format(
-        'create view carer_scope.%I with (security_barrier) as select * from app.%I '
+        'create view carer_scope.%I with (security_barrier) as select %s from app.%I '
         'where participant = any(%s)%s',
-        'app_' || r.table_name, r.table_name, format(s, 'participants') || '::uuid[]',
+        'app_' || r.table_name, cols, r.table_name, format(s, 'participants') || '::uuid[]',
         case when r.has_c then format(' or (participant is null and carer = %s)', format(s, 'app_carer')) else '' end);
     elsif r.has_c then
       execute format(
-        'create view carer_scope.%I with (security_barrier) as select * from app.%I where carer = %s',
-        'app_' || r.table_name, r.table_name, format(s, 'app_carer'));
+        'create view carer_scope.%I with (security_barrier) as select %s from app.%I where carer = %s',
+        'app_' || r.table_name, cols, r.table_name, format(s, 'app_carer'));
     elsif r.table_name = any(reference) then
-      execute format('create view carer_scope.%I with (security_barrier) as select * from app.%I',
-                     'app_' || r.table_name, r.table_name);
+      execute format('create view carer_scope.%I with (security_barrier) as select %s from app.%I',
+                     'app_' || r.table_name, cols, r.table_name);
     end if;
   end loop;
 
@@ -91,7 +107,9 @@ begin
     'select * from public.shifts where nurse_id = %s or participant_id = any(%s)',
     format(s, 'nurse_id'), format(s, 'public_participants') || '::bigint[]');
   execute format('create view carer_scope.recurring_shift_templates with (security_barrier) as '
-    'select * from public.recurring_shift_templates where nurse_id = %s or participant_id = any(%s)',
+    'select id, participant_id, nurse_id, role, day_of_week, start_time, end_time, active, created_at, '
+    'coordinator_bubble_id, hours, participant_address, wage, end_crosses_midnight, start_crosses_midnight, frequency '
+    'from public.recurring_shift_templates where nurse_id = %s or participant_id = any(%s)',
     format(s, 'nurse_id'), format(s, 'public_participants') || '::bigint[]');
   execute format('create view carer_scope.participants with (security_barrier) as '
     'select * from public.participants where id = any(%s)', format(s, 'public_participants') || '::bigint[]');
