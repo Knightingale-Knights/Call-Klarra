@@ -130,3 +130,111 @@ def call(args: dict) -> str:
 def schema_prompt() -> str:
     s = schema_text()
     return ("\n\nDatabase tables (read-only, via query_database):\n" + s) if s else ""
+
+
+# --- carer-scoped access (carer help desk) ---------------------------------------
+#
+# klarra_carer_query(q, p_nurse_id) runs the SELECT as role klarra_carer_reader, which can
+# read only the views in schema carer_scope (see sql/carer_scope.sql): the carer's own
+# records, and everything about participants they have a shift with from 30 days ago to
+# 30 days ahead, minus invoicing and funding. The database enforces this, not the prompt.
+
+CARER_TABLE_NOTES = {
+    "app_users": "this carer and their participants (app). account_type tells which",
+    "app_shifts": "shifts in the app (carer, participant uuids, date). start_time/end_time are hours as numbers",
+    "app_progress_notes": "progress notes in the app",
+    "app_care_plans": "monthly care plans per participant",
+    "app_events": "participant appointments and events",
+    "app_carer_away": "this carer's holidays and sick leave",
+    "app_payslips": "this carer's payslips",
+    "shifts": "Klarra's shift table (nurse_id, participant_id); start_time is UTC",
+    "nurses": "this carer only",
+    "participants": "this carer's participants only",
+    "health_profile": "participant health details (sensitive)",
+    "risk_assessment": "participant risks (sensitive)",
+    "helpdesk_kb": "Klarra's saved answers taught by Paul",
+    "helpdesk_messages": "this carer's texts with Klarra",
+    "policy_chunks": "company policy documents, chunked",
+}
+
+_carer_schema_cache: tuple[float, str] | None = None
+
+
+def carer_query(sql: str, nurse_id):
+    """Run one read-only query limited to this carer. Returns rows, or {'error': ...}."""
+    if not nurse_id:
+        return {"error": "no carer to look up data for"}
+    sql = (sql or "").strip().rstrip(";").strip()
+    try:
+        r = db.get_client().rpc("klarra_carer_query", {"q": sql, "p_nurse_id": int(nurse_id)}).execute()
+    except Exception as e:
+        msg = getattr(e, "message", None) or str(e)
+        logger.warning("klarra_carer_query failed: %s | %s", msg, sql)
+        return {"error": msg[:500]}
+    rows = r.data if isinstance(r.data, list) else (r.data or [])
+    for row in rows:
+        if isinstance(row, dict):
+            for k in list(row):
+                if k in HIDDEN_COLUMNS:
+                    row.pop(k)
+    return rows
+
+
+def carer_schema_text(nurse_id) -> str:
+    global _carer_schema_cache
+    if _carer_schema_cache and time.time() - _carer_schema_cache[0] < SCHEMA_TTL:
+        return _carer_schema_cache[1]
+    hidden_types = ", ".join(f"'{t}'" for t in HIDDEN_TYPES)
+    hidden_cols = ", ".join(f"'{c}'" for c in HIDDEN_COLUMNS)
+    rows = carer_query(
+        "select table_name, string_agg(column_name || ' ' || "
+        "case when data_type = 'USER-DEFINED' then udt_name "
+        "when data_type = 'ARRAY' then 'array' else data_type end, ', ' "
+        "order by ordinal_position) as cols "
+        "from information_schema.columns where table_schema = 'carer_scope' "
+        f"and udt_name not in ({hidden_types}) and column_name not in ({hidden_cols}) "
+        "group by table_name order by table_name",
+        nurse_id,
+    )
+    if isinstance(rows, dict):
+        return _carer_schema_cache[1] if _carer_schema_cache else ""
+    lines = []
+    for r in rows:
+        t = r["table_name"]
+        note = f"  ({CARER_TABLE_NOTES[t]})" if t in CARER_TABLE_NOTES else ""
+        lines.append(f"{t}{note}: {r['cols']}")
+    text = "\n".join(lines)
+    if text:
+        _carer_schema_cache = (time.time(), text)
+    return text
+
+
+CARER_TOOL = {
+    "name": "query_database",
+    "description": (
+        "Run ONE read-only SQL SELECT. You can only see this carer's own records and the "
+        "participants they have worked with in the last month or are rostered with in the "
+        "next month; nothing else exists for you. Returns up to 100 rows as JSON. Use the "
+        "table names exactly as listed (no schema prefix). Match names loosely with "
+        "ILIKE '%name%'. Klarra's shifts.start_time is UTC, convert with "
+        "AT TIME ZONE 'Australia/Melbourne'."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {"sql": {"type": "string", "description": "A single SELECT or WITH query"}},
+        "required": ["sql"],
+    },
+}
+
+
+def carer_call(args: dict, nurse_id) -> str:
+    result = carer_query((args or {}).get("sql", ""), nurse_id)
+    text = json.dumps(result, default=str)
+    if len(text) > MAX_RESULT_CHARS:
+        text = text[:MAX_RESULT_CHARS] + ' ... (truncated, narrow the query)'
+    return text
+
+
+def carer_schema_prompt(nurse_id) -> str:
+    s = carer_schema_text(nurse_id)
+    return ("\n\nDatabase tables you can read (via query_database):\n" + s) if s else ""
